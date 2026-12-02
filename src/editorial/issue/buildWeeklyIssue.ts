@@ -28,6 +28,17 @@ import { buildWeeklyRecordBook } from '../points/recordWatch'
 import { seriesFor, describeSeries, type HeadToHead } from '../points/headToHead'
 import type { CareerRecord } from '../points/recordBook'
 import type { LeagueTransaction } from '../transactions/types'
+import {
+  describeRules,
+  effectiveRules,
+  isDivisional,
+  rankTeams,
+  seasonOutcomes,
+  zoneOf,
+  type LeagueRules,
+  type RuleTeam,
+} from '../points/leagueRules'
+import { computePlayoffOdds, formatOdds, type OddsResult } from '../points/playoffOdds'
 import type { Issue, IssueCard, IssueRow, IssueSection, IssueResult } from './types'
 import { orderSections, formatResultScore, formatResultMargin } from './types'
 
@@ -48,6 +59,16 @@ export interface WeeklyIssueInput {
   /** How many teams make the playoffs. Without it there is no race to
    *  describe, so the playoff section is simply omitted. */
   playoffCutoff?: number
+  /** How the league decides its season, as an admin set it. Falls back
+   *  to `playoffCutoff` when absent. See leagueRules. */
+  rules?: LeagueRules | null
+  divisions?: readonly { id: string; name: string }[]
+  /** Each team's division id, when the league has divisions. */
+  teamDivision?: (teamId: string) => string | undefined
+  /** Every regular-season pairing, played and to play. */
+  schedule?: readonly { week: number; homeTeamId: string; awayTeamId: string }[]
+  /** Every completed regular-season team score. */
+  weeklyScores?: readonly { teamId: string; week: number; points: number }[]
   /** All-play power, strongest first. */
   power: PointsPowerRow[]
   /** Actual records. */
@@ -349,8 +370,8 @@ function recordSection(input: WeeklyIssueInput): IssueSection | null {
       : lead.detail.split('.')[0] + '.',
     support: moved
       ? 'The league has a new line in its history, and it happened on Sunday.'
-      : 'Nothing here is a forecast about football. These are numbers already ' +
-        'on the board, close enough to move inside a week.',
+      : 'Nothing here is a forecast about football. These are the numbers ' +
+        'already on the board that are nearest to moving.',
     rows,
     priority: moved ? 18 : 35,
   }
@@ -534,65 +555,255 @@ function wireSection(input: WeeklyIssueInput, facts: WireFacts | null): IssueSec
   }
 }
 
+/** The table as it stands, in the shape the rules read. */
+function ruleTeams(input: WeeklyIssueInput): RuleTeam[] {
+  const pf = new Map<string, number>()
+  for (const s of input.weeklyScores ?? []) pf.set(s.teamId, (pf.get(s.teamId) ?? 0) + s.points)
+  const recordBy = new Map((input.records ?? []).map((r) => [r.teamId, r]))
+  return input.power.map((p) => {
+    const r = recordBy.get(p.teamId)
+    return {
+      teamId: p.teamId,
+      divisionId: input.teamDivision?.(p.teamId),
+      wins: r?.wins ?? 0,
+      losses: r?.losses ?? 0,
+      ties: r?.ties ?? 0,
+      // Without weekly scores, power stands in for points as a tiebreak:
+      // it still separates two equal records the right way round.
+      pointsFor: pf.get(p.teamId) ?? p.score,
+    }
+  })
+}
+
+const gamesBack = (t: RuleTeam, ref: RuleTeam) => ((ref.wins - t.wins) + (t.losses - ref.losses)) / 2
+
+function describeGames(n: number): string {
+  if (n === 0.5) return 'half a game'
+  if (n === 1) return 'a game'
+  return `${n} games`
+}
+
+const recordText = (t: RuleTeam) => `${t.wins}-${t.losses}${t.ties ? `-${t.ties}` : ''}`
+
+function divisionName(input: WeeklyIssueInput, id: string | undefined): string | undefined {
+  if (!id) return undefined
+  return input.divisions?.find((d) => d.id === id)?.name
+}
+
+/** Playoff odds, when the league publishes a schedule and has rules to
+ *  play it out under. Computed once and shared by the race and the
+ *  odds sections, so they cannot disagree. */
+function oddsFor(input: WeeklyIssueInput): OddsResult | null {
+  const rules = effectiveRules(input.rules, input.playoffCutoff)
+  const endWeek = input.regularSeasonEndWeek
+  if (!rules || !endWeek || !input.schedule?.length || !input.weeklyScores?.length) return null
+  if (input.week >= endWeek) return null
+  return computePlayoffOdds({
+    teams: input.power.map((p) => ({ teamId: p.teamId, divisionId: input.teamDivision?.(p.teamId) })),
+    records: input.records ?? [],
+    weeklyScores: input.weeklyScores,
+    schedule: input.schedule,
+    week: input.week,
+    regularSeasonEndWeek: endWeek,
+    rules,
+  })
+}
+
 /**
- * The playoff picture.
+ * The race: the table as the league's rules read it, today.
  *
- * Gated on the race being CLOSE ENOUGH TO MATTER rather than on a week
- * number. A league where the top six are settled by week nine has no
- * picture to describe, and one that is still a scramble in week twelve
- * very much does — a calendar cannot tell those apart.
+ * Divisional leagues are drawn division by division, because "top three
+ * in each division" is a different race from "top six" — the West's
+ * third-place team can be in while the East's fourth, with a better
+ * record, is out. Bye, playoff, promotion and relegation spots are
+ * marked on every row.
+ *
+ * Gated on the stretch (five weeks out onward). A league with stakes at
+ * both ends (relegation, promotion) always has a race worth printing in
+ * that window; one with only a playoff line needs that line to be close.
  */
 function playoffSection(input: WeeklyIssueInput): IssueSection | null {
-  const cutoff = input.playoffCutoff
+  const rules = effectiveRules(input.rules, input.playoffCutoff)
   const endWeek = input.regularSeasonEndWeek
-  if (!cutoff || !endWeek || input.power.length < 4) return null
+  if (!rules?.playoffs || !endWeek || input.power.length < 4) return null
 
   const remaining = endWeek - input.week
-  if (remaining < 0 || remaining > 5) return null // stretch onward only
+  if (remaining < 0 || remaining > 5) return null
 
-  const recordBy = new Map((input.records ?? []).map((r) => [r.teamId, r]))
-  const standings = [...input.power]
-    .map((p) => {
-      const rec = recordBy.get(p.teamId)
-      const games = (rec?.wins ?? 0) + (rec?.losses ?? 0) + (rec?.ties ?? 0)
-      return {
-        teamId: p.teamId,
-        wins: rec?.wins ?? 0,
-        losses: rec?.losses ?? 0,
-        pct: games > 0 ? ((rec?.wins ?? 0) + 0.5 * (rec?.ties ?? 0)) / games : 0,
-        power: p.score,
-      }
+  const teams = ruleTeams(input)
+  const divisional = isDivisional(rules, teams)
+  const outcomes = seasonOutcomes(teams, rules)
+  const ranked = rankTeams(teams)
+
+  // Each group is a list of teams and the size of its playoff field.
+  const groups: { divisionId?: string; teams: RuleTeam[]; spots: number }[] =
+    divisional && rules.playoffs.perDivision
+      ? [...ranked.byDivision.entries()]
+          .map(([divisionId, list]) => ({ divisionId, teams: list, spots: rules.playoffs!.perDivision! }))
+          .sort((a, b) => (a.divisionId ?? '').localeCompare(b.divisionId ?? ''))
+      : [{ teams: ranked.overall, spots: rules.playoffs.overall ?? rules.playoffs.perDivision ?? 0 }]
+
+  // The bubble in each group: the last team in and the first out.
+  const bubbles = groups
+    .filter((g) => g.spots > 0 && g.teams.length > g.spots)
+    .map((g) => {
+      const lastIn = g.teams[g.spots - 1]
+      const firstOut = g.teams[g.spots]
+      return { group: g, lastIn, firstOut, gap: gamesBack(firstOut, lastIn) }
     })
-    .sort((a, b) => b.pct - a.pct || b.power - a.power)
+    .sort((a, b) => a.gap - b.gap)
+  if (bubbles.length === 0) return null
+  const tightest = bubbles[0]
 
-  if (standings.length <= cutoff) return null
+  const hasStakes = !!(rules.relegation || rules.promotion || rules.byes)
+  if (!input.rules && !hasStakes && tightest.gap > remaining) return null
 
-  // The bubble: the last team in and the first out. If they are far
-  // apart there is no race, and a "picture" would be describing a
-  // settled table as though it were live.
-  const lastIn = standings[cutoff - 1]
-  const firstOut = standings[cutoff]
-  const gapGames = Math.round((lastIn.pct - firstOut.pct) * (lastIn.wins + lastIn.losses))
-  if (gapGames > remaining) return null
+  const rows: IssueRow[] = []
+  for (const g of groups) {
+    const lastIn = g.teams[Math.max(0, g.spots - 1)]
+    g.teams.forEach((t, i) => {
+      const o = outcomes.get(t.teamId)!
+      const zone = zoneOf(o)
+      const tags: string[] = []
+      if (o.promoted) tags.push('Promotion')
+      if (o.bye) tags.push('Bye')
+      else if (o.playoff) tags.push('In')
+      if (o.relegated) tags.push('Relegation')
+      if (!o.playoff && !o.relegated) {
+        const back = gamesBack(t, lastIn)
+        tags.push(back <= 0 ? 'Out on points' : `${back % 1 === 0 ? back : back.toFixed(1)} back`)
+      }
+      rows.push({
+        lead: ordinal(i + 1),
+        label: input.teamName(t.teamId),
+        sub: tags.join(' · '),
+        value: recordText(t),
+        zone: zone === 'out' ? undefined : zone,
+        group: divisional ? divisionName(input, g.divisionId) : undefined,
+        ...visual(input, t.teamId),
+      })
+    })
+  }
 
-  const rows: IssueRow[] = standings.slice(0, cutoff + 3).map((t, i) => ({
-    lead: ordinal(i + 1),
-    label: input.teamName(t.teamId),
-    sub: i < cutoff ? 'In' : `${Math.max(1, gapGames)} back`,
-    value: `${t.wins}-${t.losses}`,
-    ...visual(input, t.teamId),
-  }))
+  const where = (b: (typeof bubbles)[number]) => {
+    const name = divisional ? divisionName(input, b.group.divisionId) : undefined
+    return name ? ` in the ${name}` : ''
+  }
+  const out = input.teamName(tightest.firstOut.teamId)
+  const headline =
+    remaining === 0
+      ? 'The regular season is over. This is the field.'
+      : tightest.gap <= 0
+        ? `${out} are level with ${input.teamName(tightest.lastIn.teamId)} for the last spot${where(tightest)}, and out on points.`
+        : `${out} are ${describeGames(tightest.gap)} out of the last playoff spot${where(tightest)}.`
+
+  const weeksLine =
+    remaining === 0
+      ? ''
+      : remaining === 1
+        ? 'One week left.'
+        : `${remaining} weeks left.`
 
   return {
     id: 'playoff-picture',
     eyebrow: 'The race',
-    headline: `${input.teamName(firstOut.teamId)} are the first team out.`,
-    support:
-      `${remaining} week${remaining === 1 ? '' : 's'} left and ` +
-      `${gapGames === 0 ? 'nothing' : `${gapGames} game${gapGames === 1 ? '' : 's'}`} ` +
-      `between ${cutoff}th and ${cutoff + 1}th.`,
+    visual: artFor(input, [tightest.firstOut.teamId]),
+    headline,
+    support: [describeRules(rules, divisional), weeksLine].filter(Boolean).join(' '),
     rows,
     priority: 25,
+  }
+}
+
+/**
+ * The odds, and who moved them.
+ *
+ * Leads on the week's biggest swing in playoff odds, because that is
+ * the race in one number: not where a team sits, but how much Sunday
+ * changed its chances. Every team gets a row with its odds and the
+ * change, plus its bye, promotion or relegation odds where the league
+ * has them.
+ *
+ * Gated on a real week to compare against (week four onward, when a
+ * week-ago model is more than noise) and on something having moved.
+ */
+const MIN_ODDS_WEEK = 4
+const MIN_HEADLINE_SWING = 0.03
+
+function oddsSection(input: WeeklyIssueInput, odds: OddsResult | null): IssueSection | null {
+  if (!odds?.before || input.week < MIN_ODDS_WEEK) return null
+  const rules = effectiveRules(input.rules, input.playoffCutoff)
+  const endWeek = input.regularSeasonEndWeek
+  if (!rules || !endWeek) return null
+  const remaining = endWeek - input.week
+
+  const teams = ruleTeams(input)
+  const divisional = isDivisional(rules, teams)
+  const byId = new Map(teams.map((t) => [t.teamId, t]))
+
+  const swings = [...odds.now.entries()]
+    .map(([teamId, now]) => {
+      const before = odds.before!.get(teamId)!
+      return { teamId, now, before, delta: now.playoff - before.playoff }
+    })
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+  const top = swings[0]
+  if (!top || Math.abs(top.delta) < MIN_HEADLINE_SWING) return null
+
+  const name = input.teamName(top.teamId)
+  const headline = `${name}'s playoff odds went ${top.delta > 0 ? 'up' : 'down'} from ${formatOdds(top.before.playoff)} to ${formatOdds(top.now.playoff)}.`
+
+  const extras: string[] = []
+  const second = swings[1]
+  if (second && Math.abs(second.delta) >= MIN_HEADLINE_SWING) {
+    extras.push(
+      `${input.teamName(second.teamId)} went ${second.delta > 0 ? 'up' : 'down'} from ${formatOdds(second.before.playoff)} to ${formatOdds(second.now.playoff)}.`,
+    )
+  }
+  if (rules.relegation) {
+    const danger = [...odds.now.entries()]
+      .filter(([, o]) => o.relegated > 0 && o.relegated < 1)
+      .sort((a, b) => b[1].relegated - a[1].relegated)[0]
+    if (danger) {
+      const to = rules.relegation.to ? ` to ${rules.relegation.to}` : ''
+      extras.push(`${input.teamName(danger[0])} are ${formatOdds(danger[1].relegated)} to be relegated${to}.`)
+    }
+  }
+  extras.push(
+    `Each team's odds come from playing out the last ${remaining === 1 ? 'week' : `${remaining} weeks`} thousands of times under the league's rules.`,
+  )
+
+  const pts = (d: number) => Math.round(Math.abs(d) * 100)
+  const rows: IssueRow[] = [...swings]
+    .sort((a, b) => b.now.playoff - a.now.playoff || b.now.bye - a.now.bye || a.now.relegated - b.now.relegated)
+    .map(({ teamId, now, before, delta }) => {
+      const t = byId.get(teamId)
+      const div = divisional ? divisionName(input, t?.divisionId) : undefined
+      const change =
+        pts(delta) === 0
+          ? `Unchanged from last week.`
+          : `${delta > 0 ? 'Up' : 'Down'} ${pts(delta)} from ${formatOdds(before.playoff)}.`
+      const more: string[] = []
+      if (rules.byes && now.bye >= 0.005) more.push(`Bye ${formatOdds(now.bye)}.`)
+      if (rules.promotion && now.promoted >= 0.005) more.push(`Promotion ${formatOdds(now.promoted)}.`)
+      if (rules.relegation && now.relegated >= 0.005) more.push(`Relegation ${formatOdds(now.relegated)}.`)
+      return {
+        label: input.teamName(teamId),
+        sub: [div, t ? recordText(t) : undefined].filter(Boolean).join(' · '),
+        value: formatOdds(now.playoff),
+        note: [change, ...more].join(' '),
+        ...visual(input, teamId),
+      }
+    })
+
+  return {
+    id: 'playoff-odds',
+    eyebrow: 'The odds',
+    visual: artFor(input, [top.teamId]),
+    headline,
+    support: extras.join(' '),
+    rows,
+    priority: 24,
   }
 }
 
@@ -620,7 +831,11 @@ function playoffSection(input: WeeklyIssueInput): IssueSection | null {
  * more spectacular than an upset and rarer than a high score, and
  * sits between them.
  */
-function promoteCover(sections: IssueSection[], input: WeeklyIssueInput): void {
+function promoteCover(
+  sections: IssueSection[],
+  input: WeeklyIssueInput,
+  biggestOddsSwing = 0,
+): void {
   const finals = (input.results ?? []).filter((m) => m.status === 'final')
   const margins = finals.map((m) => Math.abs(m.homeScore - m.awayScore))
   const closest = margins.length ? Math.min(...margins) : Infinity
@@ -634,6 +849,11 @@ function promoteCover(sections: IssueSection[], input: WeeklyIssueInput): void {
   // A record that MOVED, not one merely being chased.
   if (record && record.priority === 18) candidates.push({ id: 'record-book', score: 100 })
   if (upset) candidates.push({ id: 'upset', score: upset.eyebrow === 'The heist' ? 90 : 55 })
+  // A swing of 40 points or more in a team's playoff odds is a once- or
+  // twice-a-season week for that team: rarer than a high score.
+  if (has('playoff-odds') && biggestOddsSwing >= 0.4) {
+    candidates.push({ id: 'playoff-odds', score: 70 })
+  }
   if (closest < 1) candidates.push({ id: 'results', score: 85 })
   else if (widest >= 60) candidates.push({ id: 'results', score: 60 })
   else candidates.push({ id: 'results', score: 10 })
@@ -689,18 +909,26 @@ export function buildWeeklyIssue(input: WeeklyIssueInput): Issue | null {
     : NaN
   const wire = runWeek === input.week + 1 ? buildWireFacts(run) : null
 
+  const odds = oddsFor(input)
   const sections = [
     resultsSection(input),
     upsetSection(input),
     recordSection(input),
     powerSection(input),
+    oddsSection(input, odds),
     playoffSection(input),
     tradesSection(input, wire),
     wireSection(input, wire),
   ].filter((s): s is IssueSection => s !== null)
 
   if (sections.length === 0) return null
-  promoteCover(sections, input)
+  const biggestOddsSwing = odds?.before
+    ? Math.max(
+        0,
+        ...[...odds.now].map(([id, o]) => Math.abs(o.playoff - (odds.before!.get(id)?.playoff ?? o.playoff))),
+      )
+    : 0
+  promoteCover(sections, input, biggestOddsSwing)
 
   const weeksPlayed = input.power[0]?.weeksPlayed ?? input.week
   return {

@@ -191,8 +191,47 @@ describe('buildWeeklyIssue', () => {
       power: six, records: records([8, 7, 6, 5, 5, 4]),
     })!
     const race = scramble.sections.find((s) => s.id === 'playoff-picture')!
-    expect(race.headline).toBe('Team e are the first team out.')
+    // e and d are both 5-5: level on record, e out on the tiebreak.
+    expect(race.headline).toBe('Team e are level with Team d for the last spot, and out on points.')
     expect(race.support).toContain('3 weeks left')
+    expect(race.support).toContain('The top four make the playoffs.')
+  })
+
+  it('counts each team\'s own distance from the line, not the bubble\'s', () => {
+    // Every team outside the field used to read "1 back", whatever its
+    // record: one gap, computed at the bubble, was printed on every row.
+    const records = (wins: number[]) =>
+      wins.map((w, i) => ({ teamId: 'abcdef'[i], wins: w, losses: 10 - w, ties: 0 }))
+    const issue = buildWeeklyIssue({
+      ...base, week: 10, regularSeasonEndWeek: 13, playoffCutoff: 4,
+      power: six, records: records([8, 7, 6, 6, 5, 3]),
+    })!
+    const race = issue.sections.find((s) => s.id === 'playoff-picture')!
+    const sub = (label: string) => race.rows!.find((r) => r.label === label)!.sub
+    expect(sub('Team e')).toBe('1 back')
+    expect(sub('Team f')).toBe('3 back')
+    expect(sub('Team d')).toBe('In')
+  })
+
+  it('draws the race division by division under per-division rules', () => {
+    const records = [
+      { teamId: 'a', wins: 9, losses: 1, ties: 0 }, { teamId: 'b', wins: 7, losses: 3, ties: 0 },
+      { teamId: 'c', wins: 6, losses: 4, ties: 0 }, { teamId: 'd', wins: 5, losses: 5, ties: 0 },
+      { teamId: 'e', wins: 3, losses: 7, ties: 0 }, { teamId: 'f', wins: 1, losses: 9, ties: 0 },
+    ]
+    const division: Record<string, string> = { a: '1', c: '1', e: '1', b: '2', d: '2', f: '2' }
+    const issue = buildWeeklyIssue({
+      ...base, week: 10, regularSeasonEndWeek: 13, power: six, records,
+      rules: { playoffs: { perDivision: 2 }, byes: { perDivision: 1 }, relegation: { perDivision: 1, to: 'The Minors' } },
+      divisions: [{ id: '1', name: 'East' }, { id: '2', name: 'West' }],
+      teamDivision: (id) => division[id],
+    })!
+    const race = issue.sections.find((s) => s.id === 'playoff-picture')!
+    expect(race.rows!.map((r) => `${r.group}:${r.label}:${r.zone ?? 'out'}`)).toEqual([
+      'East:Team a:bye', 'East:Team c:playoff', 'East:Team e:relegation',
+      'West:Team b:bye', 'West:Team d:playoff', 'West:Team f:relegation',
+    ])
+    expect(race.support).toContain('relegated to The Minors')
   })
 
   it('keeps the playoff picture out of a week where the season is young', () => {

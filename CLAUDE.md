@@ -99,6 +99,16 @@ sport reuses the engine; a new category sport needs its own detectors.
 - Stories come from the most recent **closed** week. Never infer "week
   closed" from "everyone has scored" — Sleeper points accumulate live.
 
+## League rules (playoffs, byes, relegation, promotion)
+Platforms only expose a playoff count, so per-league rules live in the
+`league_rules` table (`src/editorial/points/leagueRules.ts`, read by
+`src/services/leagueRules.ts`). Admin-set only: when Josh describes a
+league's rules, write a numbered migration that upserts its row; he runs
+it in the SQL editor. They drive The Race (division-by-division, zone
+edges) and The Odds (Monte Carlo of the remaining schedule, with the
+same model re-run a week back for the change). Without a row, the race
+falls back to the platform's flat `playoffCutoff`.
+
 ## Known Quirks
 - Safari ITP fix handled via Vercel serverless proxy
 - ESPN category leagues use getCategoryStatsBreakdown() for per-stat wins

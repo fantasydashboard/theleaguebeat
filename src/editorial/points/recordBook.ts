@@ -230,7 +230,7 @@ export function buildRecordBook(
         detail:
           `${Math.round(pointsAway).toLocaleString()} away, about ` +
           `${plural(Math.max(1, Math.round(weeksAway)), 'week')} at their pace. ` +
-          `${ORD(pointRank.get(c.managerId) ?? 0)}-highest scorer all time.`,
+          scorerRankLine(pointRank.get(c.managerId) ?? 0),
       })
     }
   }
@@ -278,4 +278,11 @@ export function buildRecordBook(
       return true
     })
     .slice(0, MAX_RECORD_NOTES)
+}
+
+/** "The highest scorer in league history." rather than "1st-highest". */
+function scorerRankLine(rank: number): string {
+  return rank === 1
+    ? 'The highest scorer in league history.'
+    : `${ORD(rank)}-highest scorer in league history.`
 }

@@ -356,6 +356,7 @@ import {
   slideFilename,
 } from '@/editorial/present/exportSlides'
 import { loadIssue as assembleIssue } from '@/editorial/issue/loadIssue'
+import { fetchLeagueRules } from '@/services/leagueRules'
 import { buildLiveDeck } from '@/editorial/issue/buildLiveDeck'
 import { buildMondayDesk } from '@/editorial/issue/buildMondayDesk'
 import { buildMondayDeck } from '@/editorial/issue/buildMondayDeck'
@@ -873,6 +874,7 @@ async function load(): Promise<void> {
      */
     if (deckId === 'monday' && points) {
       const issueForBoard = await assembleIssue({
+        rules: await fetchLeagueRules(uuid),
         data: points,
         leagueName: record.league_name || data.leagueName,
         platform: record.platform,
@@ -1128,6 +1130,7 @@ async function load(): Promise<void> {
     const BESPOKE = ['draft', 'board', 'wire']
     const issue = points && !BESPOKE.includes(deckId)
       ? await assembleIssue({
+          rules: await fetchLeagueRules(uuid),
           data: points,
           leagueName: record.league_name || data.leagueName,
           platform: record.platform,

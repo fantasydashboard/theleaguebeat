@@ -256,7 +256,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { issueSeasonStarted } from '@/composables/useIssueChrome'
 import { groupLeaguesBySeason, platformLogo } from '@/utils/leagueGrouping'
 import { useRoute, useRouter } from 'vue-router'
@@ -286,27 +286,34 @@ const leagueGroups = computed(() => groupLeaguesBySeason(leaguesStore.leagues))
 const showEarlier = ref(false)
 
 /**
- * The season the switcher treats as "now" — the newest any connected
- * league reaches, not the calendar year. A user who has not connected
- * anything this year still gets a populated switcher rather than an
- * empty one above a "show earlier" button.
+ * The season the switcher treats as "now", PER SPORT: the newest season
+ * any connected league of that sport reaches. One number across sports
+ * was wrong because the platforms label seasons differently: ESPN calls
+ * the 2026-27 basketball season 2027, so a live 2026 football league was
+ * filed under "Earlier seasons" every December.
  */
-const latestSeason = computed(() => {
-  const seasons = leaguesStore.leagues
-    .map((l) => Number(l.season))
-    .filter((n) => Number.isFinite(n))
-  return seasons.length ? Math.max(...seasons) : null
+const latestSeasonBySport = computed(() => {
+  const out = new Map<string, number>()
+  for (const l of leaguesStore.leagues) {
+    const n = Number(l.season)
+    if (!Number.isFinite(n)) continue
+    const sport = String(l.sport ?? 'other')
+    out.set(sport, Math.max(out.get(sport) ?? -Infinity, n))
+  }
+  return out
 })
+
+function isCurrentSeason(league: { season?: unknown; sport?: unknown }): boolean {
+  const latest = latestSeasonBySport.value.get(String(league.sport ?? 'other'))
+  return latest == null || Number(league.season) === latest
+}
 
 const SPORT_ORDER = ['football', 'baseball', 'basketball', 'hockey'] as const
 
 /** Current-season leagues, bucketed by sport. Sports appear in a fixed
  *  order so the list does not reshuffle as leagues come and go. */
 const currentSportBlocks = computed(() => {
-  const season = latestSeason.value
-  const groups = leagueGroups.value.filter(
-    (g) => season == null || Number(g.current.season) === season,
-  )
+  const groups = leagueGroups.value.filter((g) => isCurrentSeason(g.current))
   const bySport = new Map<string, typeof groups>()
   for (const g of groups) {
     const sport = String(g.current.sport ?? 'other')
@@ -331,10 +338,8 @@ const currentSportBlocks = computed(() => {
 /** Everything not in the current season, newest first. Flat rather than
  *  grouped: this is an archive to dip into, not a list to browse. */
 const earlierLeagues = computed(() => {
-  const season = latestSeason.value
-  if (season == null) return []
   return leaguesStore.leagues
-    .filter((l) => Number(l.season) !== season)
+    .filter((l) => !isCurrentSeason(l))
     .sort(
       (a, b) =>
         Number(b.season) - Number(a.season) ||
@@ -556,8 +561,17 @@ function onDocClick(e: MouseEvent) {
   if (t.closest('.league-switch-trigger') || t.closest('.league-switch-menu')) return
   closeSwitcher()
 }
+// And on Escape, which is what a listbox is expected to do.
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && switcherOpen.value) closeSwitcher()
+}
 onMounted(() => {
   document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onDocKeydown)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onDocKeydown)
 })
 </script>
 

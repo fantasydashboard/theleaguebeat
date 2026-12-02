@@ -131,7 +131,7 @@ const meta = computed(() => {
         ? parsed
         : Math.max(1, rawWeek - 1)
     } else {
-      week = Math.max(1, rawWeek - 1)
+      week = issueStore.publishedIssueNumber ?? Math.max(1, rawWeek - 1)
     }
   } else {
     week = rawWeek

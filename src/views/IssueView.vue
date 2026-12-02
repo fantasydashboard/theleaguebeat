@@ -313,11 +313,19 @@
                that grid is built for a rank, a crest and a record, not
                for a player, a team and a bid. -->
           <ol v-else-if="sec.rows?.length" class="issue-wire" role="list">
+            <template v-for="(row, i) in sec.rows" :key="`${row.label}-${i}`">
+            <!-- A division (or any group) heads its own rows, printed once. -->
             <li
-              v-for="(row, i) in sec.rows"
-              :key="`${row.label}-${i}`"
+              v-if="row.group && row.group !== sec.rows[i - 1]?.group"
+              class="issue-wire-group"
+              role="presentation"
+            >{{ row.group }}</li>
+            <li
               class="issue-wire-row"
-              :class="{ 'issue-versus': !!row.progress?.against }"
+              :class="[
+                { 'issue-versus': !!row.progress?.against },
+                row.zone ? `zone-${row.zone}` : '',
+              ]"
             >
               <!-- A comparison gets BOTH sides in one grid, with a fixed
                    name column so the bar tracks start and end on the
@@ -420,6 +428,7 @@
                 </span>
               </template>
             </li>
+            </template>
           </ol>
 
           <!-- AFTER the cards/rows chain, never between the two. Sitting
@@ -1064,7 +1073,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { renderPRPage, type RenderedPRCopy } from '@/editorial/render-pr'
 import { detectCoverStory, detectPointsCoverStory } from '@/editorial/cover-story'
@@ -1089,6 +1098,7 @@ import { deriveSeasonStage } from '@/editorial/detection/helpers'
 import { hasPlayedGames } from '@/editorial/leagueCore'
 import { issueSeasonStarted } from '@/composables/useIssueChrome'
 import { loadIssue as assembleIssue } from '@/editorial/issue/loadIssue'
+import { fetchLeagueRules } from '@/services/leagueRules'
 import { buildLiveDeck } from '@/editorial/issue/buildLiveDeck'
 import { presentEnabled } from '@/composables/usePresentMode'
 import UfdHandoff from '@/components/issue/UfdHandoff.vue'
@@ -1310,9 +1320,18 @@ const displayedIssueNumber = computed(() =>
  * would silently drop the lead's content; keeping the header was
  * what made every issue open with the same line twice.
  */
-const issueBody = computed(() => assembledIssue.value?.sections ?? [])
+const issueBody = computed(() => {
+  const sections = assembledIssue.value?.sections ?? []
+  // ...unless the lead has nothing BUT its sentence. Then the cover has
+  // said all of it, and keeping it left a bare eyebrow ("The heist")
+  // sitting alone above the next section.
+  const lead = sections[0]
+  if (lead && !lead.rows?.length && !lead.cards?.length) return sections.slice(1)
+  return sections
+})
 /** Whether a section is the one already stated on the cover. */
-const isCoverSection = (i: number) => i === 0 && !!issueLead.value
+const isCoverSection = (i: number) =>
+  !!issueLead.value && issueBody.value[i]?.id === issueLead.value.id
 
 const pointsCover = computed(() => {
   const lead = issueLead.value
@@ -2360,6 +2379,17 @@ const showDraftSection = computed(() => {
  * Present mode builds its deck from this same object.
  */
 const assembledIssue = ref<Issue | null>(null)
+// The masthead sits in the layout, outside this view, and counted the
+// issue its own way. Hand it the number this page prints, for the
+// latest points issue only (the archive route already names its own).
+watch(
+  () => (livePointsData.value && assembledIssue.value && !route.params.weekNumber
+    ? pointsIssueNumber.value
+    : null),
+  (n) => issueStore.setPublishedIssueNumber(n),
+  { immediate: true },
+)
+onUnmounted(() => issueStore.setPublishedIssueNumber(null))
 
 // Tell the layout's masthead whether a game has been played, so it
 // stops printing a publication date for an issue nobody published.
@@ -2383,6 +2413,7 @@ async function rebuildIssue() {
   const record = strictLeagueRecord.value
   if (!data || !record) return
   assembledIssue.value = await assembleIssue({
+    rules: await fetchLeagueRules(record.id),
     data,
     leagueName: record.league_name || data.leagueName,
     platform: record.platform,
@@ -4591,6 +4622,27 @@ function collectUserIdentity() {
    started and ended at different x — which is the exact thing a
    comparison exists to disprove. One grid, shared columns, so equal
    numbers are visibly equal and one-ahead is visibly one longer. */
+/* Division headings and rule zones on the race table. The edge colour
+   is the line a league's rules draw: bye, in, promotion, relegation. */
+.issue-wire-group {
+  list-style: none;
+  margin: 18px 0 4px;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: oklch(0.72 0.01 90);
+}
+.issue-wire-group:first-child { margin-top: 0; }
+.issue-wire-row.zone-bye,
+.issue-wire-row.zone-playoff,
+.issue-wire-row.zone-promotion,
+.issue-wire-row.zone-relegation { box-shadow: inset 3px 0 0 var(--zone); padding-left: 12px; }
+.issue-wire-row.zone-bye { --zone: oklch(0.82 0.16 85); }
+.issue-wire-row.zone-playoff { --zone: oklch(0.72 0.14 160); }
+.issue-wire-row.zone-promotion { --zone: oklch(0.78 0.14 230); }
+.issue-wire-row.zone-relegation { --zone: oklch(0.65 0.2 25); }
 .issue-wire-row.issue-versus { flex-direction: column; align-items: stretch; gap: 10px; }
 .issue-versus-side {
   display: grid;

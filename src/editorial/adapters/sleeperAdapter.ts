@@ -639,18 +639,26 @@ function resolveCategories(league: SleeperLeague): CategoryLeagueDataCategory[] 
 async function fetchAllMatchups(
   leagueId: string,
   upToWeek: number,
+  fromWeek = 1,
 ): Promise<Map<number, SleeperMatchup[]>> {
+  // In parallel. Walking the weeks one request at a time cost a full
+  // round trip per week, which by December was most of the page's
+  // load time. The walk still stops at the first week that fails or
+  // comes back empty, so the result is the same contiguous run.
+  const weeks: number[] = []
+  for (let w = fromWeek; w <= upToWeek; w++) weeks.push(w)
+  const results = await Promise.all(
+    weeks.map((w) =>
+      withCache(cacheKey(leagueId, 'matchups', w), () => sleeperService.getMatchups(leagueId, w))
+        .then((data) => (Array.isArray(data) && data.length > 0 ? data : null))
+        .catch(() => null),
+    ),
+  )
   const out = new Map<number, SleeperMatchup[]>()
-  for (let w = 1; w <= upToWeek; w++) {
-    try {
-      const data = await withCache(cacheKey(leagueId, 'matchups', w), () =>
-        sleeperService.getMatchups(leagueId, w),
-      )
-      if (Array.isArray(data) && data.length > 0) out.set(w, data)
-    } catch {
-      // Week not yet started or 404 — stop walking forward.
-      break
-    }
+  for (let i = 0; i < weeks.length; i++) {
+    const data = results[i]
+    if (!data) break
+    out.set(weeks[i], data)
   }
   return out
 }
@@ -1835,6 +1843,12 @@ export interface SleeperPointsRaw {
   rosters: SleeperRoster[]
   users: SleeperUser[]
   matchupsByWeek: Record<string, SleeperMatchup[]>
+  /** Regular-season weeks AFTER the current one, for their pairings
+   *  only: Sleeper publishes the whole schedule up front, so the rest of
+   *  the season can be simulated. Kept apart from `matchupsByWeek`
+   *  because every builder that walks that map would read an unplayed
+   *  0-0 week as a played tie. */
+  futureMatchupsByWeek?: Record<string, SleeperMatchup[]>
   /** Sleeper's player blob, for naming the week's scorers. Passed IN
    *  for the same reason as `transactions` — this builder is pure and
    *  the blob is a 5MB fetch. Undefined just means unnamed players,
@@ -1986,6 +2000,27 @@ function buildSleeperDraft(
  * against the real captured league: week 17 has 6 of 10 entries with
  * `matchup_id: null`, which must yield zero phantom games, not one.
  */
+/**
+ * Every regular-season pairing, played or not, as plain games. Sleeper
+ * publishes the whole schedule at the draft, so future weeks carry
+ * their matchup_id with zero points. Byes (matchup_id null) are not
+ * games and are dropped by the pairing helper.
+ */
+function buildSleeperSchedule(
+  matchupsByWeek: Record<string, SleeperMatchup[]>,
+  lastRegularWeek: number,
+): { week: number; homeTeamId: string; awayTeamId: string }[] {
+  const out: { week: number; homeTeamId: string; awayTeamId: string }[] = []
+  for (const [weekKey, list] of Object.entries(matchupsByWeek)) {
+    const week = Number(weekKey)
+    if (!Number.isFinite(week) || week < 1 || week > lastRegularWeek) continue
+    for (const [a, b] of pairSleeperMatchups(list)) {
+      out.push({ week, homeTeamId: String(a.roster_id), awayTeamId: String(b.roster_id) })
+    }
+  }
+  return out.sort((x, y) => x.week - y.week)
+}
+
 function pairSleeperMatchups(list: SleeperMatchup[]): [SleeperMatchup, SleeperMatchup][] {
   const paired = list.filter((m) => m.matchup_id != null)
   const byId = groupByMatchupId(paired)
@@ -2577,6 +2612,25 @@ export function buildSleeperPointsData(raw: SleeperPointsRaw): LeagueDataH2HPoin
   // (owner_id: null → no user match → falls straight to the id form).
   const teams = buildTeams(rosters, users)
 
+  // Divisions. Sleeper numbers them 1..n on each roster and names them
+  // in league.metadata (division_1: "East"). Dropping them is what made
+  // a "top three in each division" league read as a flat top six.
+  const divisionCount = Number(league.settings?.divisions ?? 0)
+  const divisions =
+    divisionCount > 1
+      ? Array.from({ length: divisionCount }, (_, i) => ({
+          id: String(i + 1),
+          name: String(league.metadata?.[`division_${i + 1}`] ?? `Division ${i + 1}`),
+        }))
+      : undefined
+  if (divisions) {
+    const divisionOf = new Map(rosters.map((r) => [String(r.roster_id), r.settings?.division]))
+    for (const t of teams) {
+      const d = divisionOf.get(t.id)
+      if (typeof d === 'number' && d > 0) t.divisionId = String(d)
+    }
+  }
+
   // Both the standings walk (streak/lastSix) and the season rank
   // history must stop where Sleeper's own settings.wins/losses/ties
   // stop — the regular season — or they silently disagree with each
@@ -2602,6 +2656,10 @@ export function buildSleeperPointsData(raw: SleeperPointsRaw): LeagueDataH2HPoin
   const weeklyPointsAverage = computeWeeklyPointsAverage(matchupsByWeek)
   const weeklyScores = buildSleeperWeeklyScores(matchupsByWeek, regularSeasonBoundWeek, currentWeek)
   const h2hRecords = buildSleeperH2HRecords(matchupsByWeek, regularSeasonBoundWeek)
+  const schedule = buildSleeperSchedule(
+    { ...matchupsByWeek, ...(raw.futureMatchupsByWeek ?? {}) },
+    regularSeasonBoundWeek,
+  )
   // Most recent CLOSED week — roster records are the oracle, because
   // `settings.leg` lags reality by a day and points accumulate live.
   const lastClosedWeek = completedWeeksFromRecords(raw.rosters)
@@ -2634,6 +2692,8 @@ export function buildSleeperPointsData(raw: SleeperPointsRaw): LeagueDataH2HPoin
     playoffCutoff,
     regularSeasonEndWeek,
     teams,
+    divisions,
+    schedule,
     currentWeekMatchups,
     currentWeekStarters,
     currentWeekRosters,
@@ -2681,7 +2741,17 @@ export async function sleeperLeagueToPointsData(
   }
 
   const currentWeek = sleeperCurrentWeek(league.settings?.leg, rosters)
-  const matchupsByWeek = await fetchAllMatchupsAsRecord(leagueId, currentWeek)
+  const pwsRaw = league.settings?.playoff_week_start
+  const lastRegularWeek =
+    typeof pwsRaw === 'number' && pwsRaw > 0 ? pwsRaw - 1 : DEFAULT_END_WEEK_BY_SPORT.nfl
+  const [matchupsByWeek, futureMatchupsByWeek] = await Promise.all([
+    fetchAllMatchupsAsRecord(leagueId, currentWeek),
+    // The rest of the regular season's pairings, for the playoff odds.
+    // Non-fatal: without them the odds section simply does not run.
+    currentWeek < lastRegularWeek
+      ? fetchAllMatchupsAsRecord(leagueId, lastRegularWeek, currentWeek + 1).catch(() => ({}))
+      : Promise.resolve({}),
+  ])
 
   // Draft and bracket in parallel — independent of each other and of
   // the history walk below. All three are optional: a league with no
@@ -2711,6 +2781,7 @@ export async function sleeperLeagueToPointsData(
     rosters,
     users,
     matchupsByWeek,
+    futureMatchupsByWeek,
     draft: draftData ? { info: draftData, picks: draftData.picks ?? [] } : null,
     winnersBracket: winnersBracket ?? [],
     history,
@@ -2868,8 +2939,9 @@ async function fetchSleeperHistory(league: SleeperLeague): Promise<
 async function fetchAllMatchupsAsRecord(
   leagueId: string,
   upToWeek: number,
+  fromWeek = 1,
 ): Promise<Record<string, SleeperMatchup[]>> {
-  const map = await fetchAllMatchups(leagueId, upToWeek)
+  const map = await fetchAllMatchups(leagueId, upToWeek, fromWeek)
   const out: Record<string, SleeperMatchup[]> = {}
   for (const [week, list] of map) out[String(week)] = list
   return out

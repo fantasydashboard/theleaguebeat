@@ -400,12 +400,13 @@
 
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useLeaguesStore } from '@/stores/leaguesNew'
 import TLBFooter from '@/components/TLBFooter.vue'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 const leaguesStore = useLeaguesStore()
 
@@ -426,6 +427,13 @@ onMounted(async () => {
       // Non-fatal — leave them on the landing page.
       return
     }
+  }
+  // A reader bounced here on their way somewhere goes back there, not to
+  // their primary league. Same-site paths only.
+  const redirect = route.query.redirect
+  if (typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')) {
+    router.replace(redirect)
+    return
   }
   if (leaguesStore.leagues.length === 0) return
   const primary =

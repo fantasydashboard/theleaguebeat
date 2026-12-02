@@ -165,7 +165,7 @@ function formLine(m: StorylineMatchup): Storyline | null {
       kind: 'streak', rung: RUNG.streak,
       text: run.streak!.type === 'W'
         ? `${run.name} arrives on ${plural(run.streak!.length, 'straight win')}.`
-        : `${run.name} has lost ${plural(run.streak!.length, 'straight')}.`,
+        : `${run.name} has lost ${run.streak!.length} straight.`,
     }
   }
   return null

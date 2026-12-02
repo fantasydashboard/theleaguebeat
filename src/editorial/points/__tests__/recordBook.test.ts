@@ -188,6 +188,6 @@ describe('the value column holds a figure, not prose', () => {
     const out = buildRecordBook(REAL, { seasonsPlayed: 8 })
     const ms = out.find((n) => n.kind === 'milestone')!
     expect(ms.detail).toMatch(/away/)
-    expect(ms.detail).toMatch(/all time|scorer all time/)
+    expect(ms.detail).toMatch(/scorer in league history/)
   })
 })

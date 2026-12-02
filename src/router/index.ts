@@ -17,9 +17,20 @@ const router = createRouter({
       path: '/',
       name: 'landing',
       component: () => import('@/views/LandingView.vue'),
-      beforeEnter: (_to, _from, next) => {
+      beforeEnter: (to, _from, next) => {
         const authStore = useAuthStore()
         const leaguesStore = useLeaguesStore()
+        // A reader sent here on the way somewhere goes back there.
+        const redirect = to.query.redirect
+        if (
+          authStore.isAuthenticated &&
+          typeof redirect === 'string' &&
+          redirect.startsWith('/') &&
+          !redirect.startsWith('//')
+        ) {
+          next(redirect)
+          return
+        }
         if (authStore.isAuthenticated && leaguesStore.leagues.length > 0) {
           const primary = leaguesStore.leagues.find((l) => l.is_primary)
           const target = primary ?? leaguesStore.leagues[0]
@@ -260,7 +271,7 @@ const router = createRouter({
 })
 
 // Navigation guards
-router.beforeEach((to, _from, next) => {
+router.beforeEach(async (to, _from, next) => {
   // Hide internal brand-exploration surfaces from production.
   if (to.path.startsWith('/internal') && typeof window !== 'undefined') {
     const host = window.location.hostname
@@ -274,6 +285,9 @@ router.beforeEach((to, _from, next) => {
 
   if (to.meta.requiresAuth) {
     const authStore = useAuthStore()
+    // On a cold load the guard runs before the stored session is read,
+    // so wait for it rather than bouncing a signed-in reader home.
+    if (!authStore.isAuthenticated) await authStore.whenSettled()
     if (!authStore.isAuthenticated) {
       next({ path: '/', query: { redirect: to.fullPath, showLogin: 'true' } })
       return

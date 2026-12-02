@@ -39,6 +39,15 @@ export const useIssueStore = defineStore('issue', () => {
   const seasonStage = ref<SeasonStage | null>(null)
   const lastUpdated = ref<Date | null>(null)
   const leagueFoundedSeason = ref<number | null>(null)
+  /** The issue number the page itself printed, when its pipeline counts
+   *  issues differently from `currentWeek - 1`. The points issue counts
+   *  the preseason issue as Issue 1, so week 12's issue is Issue 13; the
+   *  masthead deriving its own number printed Issue 12 above it. */
+  const publishedIssueNumber = ref<number | null>(null)
+
+  function setPublishedIssueNumber(n: number | null) {
+    publishedIssueNumber.value = n
+  }
 
   /** Views call this on adapter load to publish what week/season the
    *  user is reading. The masthead reactively picks it up. */
@@ -59,6 +68,7 @@ export const useIssueStore = defineStore('issue', () => {
     seasonStage.value = null
     lastUpdated.value = null
     leagueFoundedSeason.value = null
+    publishedIssueNumber.value = null
   }
 
   return {
@@ -68,6 +78,8 @@ export const useIssueStore = defineStore('issue', () => {
     seasonStage,
     lastUpdated,
     leagueFoundedSeason,
+    publishedIssueNumber,
+    setPublishedIssueNumber,
     setIssue,
     clearIssue,
   }

@@ -59,6 +59,33 @@ export const useAuthStore = defineStore('auth', () => {
   const initialized = ref(false)  // flips true once, never goes back
   const error = ref<string | null>(null)
 
+  // Resolves once initialize() has finished reading the stored session.
+  // The router waits on it: deciding "signed out" before the session is
+  // read bounced every deep link to the home page, and a stale session
+  // that needs a network refresh made that a certainty.
+  let markReady: () => void = () => {}
+  const ready = new Promise<void>((resolve) => { markReady = resolve })
+
+  /** Wait for the session to be read, then, if a stored session exists
+   *  but has not produced a user yet (it is being refreshed), give the
+   *  refresh a few seconds to land. Never waits longer than `maxMs`. */
+  async function whenSettled(maxMs = 6000): Promise<void> {
+    const deadline = Date.now() + maxMs
+    await Promise.race([ready, new Promise((r) => setTimeout(r, maxMs))])
+    if (user.value || !hasStoredSession()) return
+    while (!user.value && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100))
+    }
+  }
+
+  function hasStoredSession(): boolean {
+    try {
+      return Object.keys(window.localStorage).some((k) => /^sb-.*-auth-token$/.test(k))
+    } catch {
+      return false
+    }
+  }
+
   // Computed
   const isAuthenticated = computed(() => !!user.value)
   const isConfigured = computed(() => isSupabaseConfigured())
@@ -145,6 +172,7 @@ export const useAuthStore = defineStore('auth', () => {
       error.value = 'Failed to initialize authentication'
     } finally {
       loading.value = false
+      markReady()
       console.log('[Auth] Loading set to false')
     }
   }
@@ -429,6 +457,7 @@ export const useAuthStore = defineStore('auth', () => {
     
     // Actions
     initialize,
+    whenSettled,
     signUp,
     signIn,
     signInWithOAuth,

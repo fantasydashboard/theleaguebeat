@@ -282,6 +282,7 @@ import type { LeagueDataPointsMatchup } from '@/editorial/types'
 import { sleeperLeagueToCategoryData } from '@/editorial/adapters/sleeperAdapter'
 import IssueSections from '@/components/issue/IssueSections.vue'
 import { loadIssue as assembleIssue } from '@/editorial/issue/loadIssue'
+import { fetchLeagueRules } from '@/services/leagueRules'
 import type { Issue } from '@/editorial/issue/types'
 import type { LeagueData } from '@/editorial/types'
 import type { CategoryLeagueData } from '@/editorial/types'
@@ -569,6 +570,7 @@ async function loadIssue() {
     // commissioner was looking at, with different headlines.
     if (data.format === 'h2h-points') {
       assembled.value = await assembleIssue({
+        rules: await fetchLeagueRules(row.id),
         data,
         leagueName: row.league_name || data.leagueName,
         platform: row.platform,

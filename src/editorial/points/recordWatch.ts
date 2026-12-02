@@ -190,7 +190,7 @@ export function buildWeeklyRecordBook(input: WeeklyRecordInput): WeeklyRecordNot
         managerId: second.managerId,
         teamId: second.teamId,
         headline: `${second.wins} wins`,
-        detail: `${plural(gap, 'win')} behind ${lead.name}, who hold the record on ${lead.wins}. ${movement[0].toUpperCase()}${movement.slice(1)}.`,
+        detail: `${plural(gap, 'win')} behind ${lead.name} for the most wins in league history, ${lead.wins}. ${movement[0].toUpperCase()}${movement.slice(1)}.`,
         progress: { value: second.wins, target: lead.wins },
         against: { name: lead.name, value: lead.wins, teamId: lead.teamId },
       })
@@ -214,7 +214,7 @@ export function buildWeeklyRecordBook(input: WeeklyRecordInput): WeeklyRecordNot
       headline: `${target.toLocaleString()} pts`,
       detail:
         `${Math.round(away)} away, out of the ${Math.round(perGame)} they average a week. ` +
-        `${ORD(pointRank.get(c.managerId) ?? 0)}-highest scorer all time.` +
+        scorerRankLine(pointRank.get(c.managerId) ?? 0) +
         neighbourGap(c),
       // Against a week's scoring, so nearly-there and not-quite look
       // different. See the note on `progress`.
@@ -234,4 +234,11 @@ export function buildWeeklyRecordBook(input: WeeklyRecordInput): WeeklyRecordNot
       return true
     })
     .slice(0, MAX_WEEKLY_RECORD_NOTES)
+}
+
+/** "The highest scorer in league history." rather than "1st-highest". */
+function scorerRankLine(rank: number): string {
+  return rank === 1
+    ? 'The highest scorer in league history.'
+    : `${ORD(rank)}-highest scorer in league history.`
 }

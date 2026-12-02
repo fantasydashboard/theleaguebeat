@@ -673,6 +673,11 @@ export interface LeagueDataH2HPoints {
    *  adapters that cannot build it degrade to record-only power. */
   weeklyScores?: PointsWeeklyScore[]
 
+  /** Every regular-season pairing, played and still to play. Drives the
+   *  playoff odds, which play out the weeks that remain. Optional:
+   *  platforms that do not publish a schedule simply get no odds. */
+  schedule?: { week: number; homeTeamId: string; awayTeamId: string }[]
+
   /** Normalized league transactions — trades, adds, drops, FAAB and
    *  waiver claims. Same universal shape the category contract uses,
    *  so the detectors and any deck built on it read one model rather

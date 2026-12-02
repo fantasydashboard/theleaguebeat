@@ -20,6 +20,7 @@ import { loadPreseasonIssue } from './loadPreseasonIssue'
 import type { Issue } from './types'
 import type { LeagueDataH2HPoints } from '../types'
 import type { HeadToHead } from '../points/headToHead'
+import type { LeagueRules } from '../points/leagueRules'
 
 export interface IssueTeamVisual {
   name: string
@@ -47,6 +48,9 @@ export interface LoadIssueArgs {
    *  The board blends it with results, so it reads what a team has
    *  done AND what it is now capable of. */
   projectedStrength?: (teamId: string) => number | undefined
+  /** The league's admin-set rules (see fetchLeagueRules). Without them
+   *  the race runs on the platform's flat playoff count. */
+  rules?: LeagueRules | null
 }
 
 /** Whether a week has actually finished, which is what the weekly
@@ -117,6 +121,11 @@ export async function loadIssue(args: LoadIssueArgs): Promise<Issue | null> {
     week: coveredWeek,
     regularSeasonEndWeek: data.regularSeasonEndWeek,
     playoffCutoff: data.playoffCutoff,
+    rules: args.rules,
+    divisions: data.divisions,
+    teamDivision: (teamId) => data.teams.find((t) => t.id === teamId)?.divisionId,
+    schedule: data.schedule,
+    weeklyScores: data.weeklyScores,
     power,
     records: (data.standings ?? []).map((s) => ({
       teamId: s.teamId,

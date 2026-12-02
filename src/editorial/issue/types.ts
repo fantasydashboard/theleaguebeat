@@ -86,6 +86,12 @@ export function formatResultMargin(r: IssueResult): string {
 
 /** One row of tabular content — a claim per line. */
 export interface IssueRow {
+  /** Where the row sits under the league's rules, for a table that
+   *  draws its playoff, bye, promotion and relegation lines. */
+  zone?: 'bye' | 'playoff' | 'promotion' | 'relegation'
+  /** A heading the row sits under, such as a division. Rows sharing a
+   *  group are consecutive; the renderer prints the heading once. */
+  group?: string
   /** Left gutter: a rank, a slot, a grade. */
   lead?: string
   label: string
