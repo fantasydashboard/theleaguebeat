@@ -39,6 +39,7 @@ import {
   type RuleTeam,
 } from '../points/leagueRules'
 import { computePlayoffOdds, formatOdds, type OddsResult } from '../points/playoffOdds'
+import { computeClinch, type ClinchResult, type Goal, type Path } from '../points/clinch'
 import type { Issue, IssueCard, IssueRow, IssueSection, IssueResult } from './types'
 import { orderSections, formatResultScore, formatResultMargin } from './types'
 
@@ -622,7 +623,7 @@ function oddsFor(input: WeeklyIssueInput): OddsResult | null {
  * both ends (relegation, promotion) always has a race worth printing in
  * that window; one with only a playoff line needs that line to be close.
  */
-function playoffSection(input: WeeklyIssueInput): IssueSection | null {
+function playoffSection(input: WeeklyIssueInput, clinch: ClinchResult | null = null): IssueSection | null {
   const rules = effectiveRules(input.rules, input.playoffCutoff)
   const endWeek = input.regularSeasonEndWeek
   if (!rules?.playoffs || !endWeek || input.power.length < 4) return null
@@ -664,14 +665,25 @@ function playoffSection(input: WeeklyIssueInput): IssueSection | null {
     g.teams.forEach((t, i) => {
       const o = outcomes.get(t.teamId)!
       const zone = zoneOf(o)
+      // Where the team sits today, and, once it is proven, that it is
+      // settled. "Clinched" only ever comes from clinch.ts, which counts
+      // a tie on record against the team.
+      const lock = clinch?.locks.get(t.teamId)
       const tags: string[] = []
-      if (o.promoted) tags.push('Promotion')
-      if (o.bye) tags.push('Bye')
+      if (lock?.promotion?.clinched) tags.push('Promoted')
+      else if (o.promoted) tags.push('Promotion')
+      if (lock?.bye?.clinched) tags.push('Bye clinched')
+      else if (o.bye) tags.push('Bye')
+      else if (lock?.playoff?.clinched) tags.push('Clinched')
       else if (o.playoff) tags.push('In')
-      if (o.relegated) tags.push('Relegation')
+      if (lock?.safety?.eliminated) tags.push('Relegated')
+      else if (o.relegated) tags.push('Relegation')
       if (!o.playoff && !o.relegated) {
-        const back = gamesBack(t, lastIn)
-        tags.push(back <= 0 ? 'Out on points' : `${back % 1 === 0 ? back : back.toFixed(1)} back`)
+        if (lock?.playoff?.eliminated) tags.push('Eliminated')
+        else {
+          const back = gamesBack(t, lastIn)
+          tags.push(back <= 0 ? 'Out on points' : `${back % 1 === 0 ? back : back.toFixed(1)} back`)
+        }
       }
       rows.push({
         lead: ordinal(i + 1),
@@ -730,7 +742,11 @@ function playoffSection(input: WeeklyIssueInput): IssueSection | null {
 const MIN_ODDS_WEEK = 4
 const MIN_HEADLINE_SWING = 0.03
 
-function oddsSection(input: WeeklyIssueInput, odds: OddsResult | null): IssueSection | null {
+function oddsSection(
+  input: WeeklyIssueInput,
+  odds: OddsResult | null,
+  clinch: ClinchResult | null = null,
+): IssueSection | null {
   if (!odds?.before || input.week < MIN_ODDS_WEEK) return null
   const rules = effectiveRules(input.rules, input.playoffCutoff)
   const endWeek = input.regularSeasonEndWeek
@@ -783,14 +799,18 @@ function oddsSection(input: WeeklyIssueInput, odds: OddsResult | null): IssueSec
         pts(delta) === 0
           ? `Unchanged from last week.`
           : `${delta > 0 ? 'Up' : 'Down'} ${pts(delta)} from ${formatOdds(before.playoff)}.`
+      const lock = clinch?.locks.get(teamId)
       const more: string[] = []
-      if (rules.byes && now.bye >= 0.005) more.push(`Bye ${formatOdds(now.bye)}.`)
-      if (rules.promotion && now.promoted >= 0.005) more.push(`Promotion ${formatOdds(now.promoted)}.`)
-      if (rules.relegation && now.relegated >= 0.005) more.push(`Relegation ${formatOdds(now.relegated)}.`)
+      if (lock?.bye?.clinched) more.push('Bye clinched.')
+      else if (rules.byes && now.bye >= 0.005 && !lock?.bye?.eliminated) more.push(`Bye ${formatOdds(now.bye)}.`)
+      if (lock?.promotion?.clinched) more.push('Promoted.')
+      else if (rules.promotion && now.promoted >= 0.005 && !lock?.promotion?.eliminated) more.push(`Promotion ${formatOdds(now.promoted)}.`)
+      if (lock?.safety?.eliminated) more.push('Relegated.')
+      else if (rules.relegation && now.relegated >= 0.005 && !lock?.safety?.clinched) more.push(`Relegation ${formatOdds(now.relegated)}.`)
       return {
         label: input.teamName(teamId),
         sub: [div, t ? recordText(t) : undefined].filter(Boolean).join(' · '),
-        value: formatOdds(now.playoff),
+        value: lock?.playoff?.clinched ? 'Clinched' : lock?.playoff?.eliminated ? 'Out' : formatOdds(now.playoff),
         note: [change, ...more].join(' '),
         ...visual(input, teamId),
       }
@@ -804,6 +824,162 @@ function oddsSection(input: WeeklyIssueInput, odds: OddsResult | null): IssueSec
     support: extras.join(' '),
     rows,
     priority: 24,
+  }
+}
+
+/** Clinching, proven: every remaining outcome, ties on record counted
+ *  against the team. Null when too many games remain to check them all. */
+function clinchFor(input: WeeklyIssueInput): ClinchResult | null {
+  const rules = effectiveRules(input.rules, input.playoffCutoff)
+  const endWeek = input.regularSeasonEndWeek
+  if (!rules || !endWeek || !input.schedule?.length || input.week >= endWeek) return null
+  return computeClinch({
+    teams: input.power.map((p) => ({ teamId: p.teamId, divisionId: input.teamDivision?.(p.teamId) })),
+    records: input.records ?? [],
+    schedule: input.schedule,
+    week: input.week,
+    regularSeasonEndWeek: endWeek,
+    rules,
+  })
+}
+
+const GOAL_VERB: Record<Goal, string> = {
+  playoff: 'clinch a playoff spot',
+  bye: 'clinch a bye',
+  promotion: 'clinch promotion',
+  safety: 'stay up',
+}
+const GOAL_LABEL: Record<Goal, string> = {
+  playoff: 'Playoffs',
+  bye: 'First-round bye',
+  promotion: 'Promotion',
+  safety: 'Staying up',
+}
+
+/** "they win either game and Game of Throws drop one" */
+function describePath(input: WeeklyIssueInput, p: Path, own: number): string {
+  const parts: string[] = []
+  if (p.wins > 0) {
+    parts.push(
+      p.wins === own
+        ? own === 1 ? 'they win' : own === 2 ? 'they win both' : 'they win out'
+        : p.wins === 1
+          ? own === 2 ? 'they win either game' : 'they win once more'
+          : `they win ${p.wins} of ${own}`,
+    )
+  }
+  if (p.other) {
+    const name = input.teamName(p.other.teamId)
+    const losses = p.other.games - p.other.maxWins
+    parts.push(
+      p.other.games === 1
+        ? `${name} lose`
+        : losses === p.other.games
+          ? `${name} lose ${p.other.games === 2 ? 'both' : 'out'}`
+          : losses === 1 ? `${name} drop one` : `${name} drop ${losses}`,
+    )
+  }
+  return parts.join(' and ')
+}
+
+/** "A, B and C" */
+function listNames(names: string[]): string {
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+
+/**
+ * What it takes: the open races, as the sentence a league chat would
+ * want. "Chancla Warriors clinch a playoff spot if they win both, or if
+ * Game of Throws lose both."
+ *
+ * Only what can be guaranteed is said; a race that comes down to points
+ * gets no sentence rather than a hopeful one. And only races that are
+ * actually open by the odds (3% to 97%) are printed, closest first: a
+ * team at 99% "clinching if somebody else loses" is not news.
+ */
+const MAX_PATHS_PER_LINE = 3
+const MAX_TAKES = 8
+const OPEN_LOW = 0.03
+const OPEN_HIGH = 0.97
+
+function whatItTakesSection(
+  input: WeeklyIssueInput,
+  clinch: ClinchResult | null,
+  odds: OddsResult | null = null,
+): IssueSection | null {
+  if (!clinch) return null
+  const rules = effectiveRules(input.rules, input.playoffCutoff)
+  const endWeek = input.regularSeasonEndWeek
+  if (!rules || !endWeek) return null
+  const remaining = endWeek - input.week
+
+  const chance = (teamId: string, goal: Goal): number | undefined => {
+    const o = odds?.now.get(teamId)
+    if (!o) return undefined
+    return goal === 'playoff' ? o.playoff
+      : goal === 'bye' ? o.bye
+        : goal === 'promotion' ? o.promoted
+          : 1 - o.relegated
+  }
+
+  const takes: { teamId: string; goal: Goal; text: string; drama: number }[] = []
+  for (const p of input.power) {
+    for (const goal of ['promotion', 'bye', 'playoff', 'safety'] as Goal[]) {
+      const paths = clinch.paths.get(p.teamId)?.[goal]
+      if (!paths?.length) continue
+      const pr = chance(p.teamId, goal)
+      if (pr != null && (pr < OPEN_LOW || pr > OPEN_HIGH)) continue
+      const own = clinch.gamesLeft.get(p.teamId) ?? 0
+      // Their own path first ("if they win both"), then the help.
+      const ordered = [...paths.filter((x) => !x.other), ...paths.filter((x) => x.other)]
+      const opts = ordered.slice(0, MAX_PATHS_PER_LINE).map((x) => describePath(input, x, own))
+      takes.push({
+        teamId: p.teamId,
+        goal,
+        text: `${input.teamName(p.teamId)} ${GOAL_VERB[goal]} if ${opts.join(', or if ')}.`,
+        drama: pr == null ? 0.5 : Math.abs(pr - 0.5),
+      })
+    }
+  }
+  if (takes.length === 0) return null
+  takes.sort((a, b) => a.drama - b.drama)
+  const shown = takes.slice(0, MAX_TAKES)
+
+  // Already settled, grouped: "A and B are in. C is relegated."
+  const group = (pred: (l: NonNullable<ReturnType<ClinchResult['locks']['get']>>) => boolean) =>
+    input.power.filter((p) => { const l = clinch.locks.get(p.teamId); return !!l && pred(l) })
+      .map((p) => input.teamName(p.teamId))
+  const promoted = group((l) => !!l.promotion?.clinched)
+  const byes = group((l) => !!l.bye?.clinched && !l.promotion?.clinched)
+  const inField = group((l) => !!l.playoff?.clinched && !l.bye?.clinched && !l.promotion?.clinched)
+  const relegated = group((l) => !!l.safety?.eliminated)
+  // Team names take a plural verb throughout the issue ("Game of
+  // Throws are"), so a lone team does too.
+  const settled = [
+    promoted.length ? `${listNames(promoted)} are promoted.` : '',
+    byes.length ? `${listNames(byes)} have a bye.` : '',
+    inField.length ? `${listNames(inField)} are in.` : '',
+    relegated.length ? `${listNames(relegated)} are relegated.` : '',
+  ].filter(Boolean)
+
+  const lead = shown[0]
+  return {
+    id: 'what-it-takes',
+    eyebrow: 'What it takes',
+    visual: artFor(input, [lead.teamId]),
+    headline: lead.text,
+    support: [
+      settled.length ? `Already settled: ${settled.join(' ')}` : '',
+      `Every way the last ${remaining === 1 ? 'week' : `${remaining} weeks`} can go, checked. ` +
+        'A tie on record counts against the team, so nothing here waits on points.',
+    ].filter(Boolean).join(' '),
+    rows: shown.slice(1).map((t) => ({
+      label: input.teamName(t.teamId),
+      sub: GOAL_LABEL[t.goal],
+      note: t.text,
+      ...visual(input, t.teamId),
+    })),
+    priority: 26,
   }
 }
 
@@ -910,13 +1086,15 @@ export function buildWeeklyIssue(input: WeeklyIssueInput): Issue | null {
   const wire = runWeek === input.week + 1 ? buildWireFacts(run) : null
 
   const odds = oddsFor(input)
+  const clinch = clinchFor(input)
   const sections = [
     resultsSection(input),
     upsetSection(input),
     recordSection(input),
     powerSection(input),
-    oddsSection(input, odds),
-    playoffSection(input),
+    oddsSection(input, odds, clinch),
+    playoffSection(input, clinch),
+    whatItTakesSection(input, clinch, odds),
     tradesSection(input, wire),
     wireSection(input, wire),
   ].filter((s): s is IssueSection => s !== null)

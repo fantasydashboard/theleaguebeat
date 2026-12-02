@@ -2383,9 +2383,10 @@ const assembledIssue = ref<Issue | null>(null)
 // issue its own way. Hand it the number this page prints, for the
 // latest points issue only (the archive route already names its own).
 watch(
-  () => (livePointsData.value && assembledIssue.value && !route.params.weekNumber
-    ? pointsIssueNumber.value
-    : null),
+  // As soon as the league's data lands, not when the issue finishes
+  // assembling: waiting left the masthead on its own (wrong) count for
+  // a second. pointsIssueNumber falls back to the same number.
+  () => (livePointsData.value && !route.params.weekNumber ? pointsIssueNumber.value : null),
   (n) => issueStore.setPublishedIssueNumber(n),
   { immediate: true },
 )

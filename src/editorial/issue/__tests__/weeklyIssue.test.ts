@@ -360,3 +360,45 @@ describe('the upset section', () => {
     expect(issue.sections.find((s) => s.id === 'upset')).toBeUndefined()
   })
 })
+
+describe('what it takes', () => {
+  // Six teams, one week left; top three make it, last goes down.
+  const six = ['a', 'b', 'c', 'd', 'e', 'f'].map((teamId, i) => ({
+    teamId, score: 90 - i * 10, weeksPlayed: 12,
+  })) as unknown as Parameters<typeof buildWeeklyIssue>[0]['power']
+  const records = [
+    { teamId: 'a', wins: 9, losses: 3, ties: 0 }, { teamId: 'b', wins: 8, losses: 4, ties: 0 },
+    { teamId: 'c', wins: 7, losses: 5, ties: 0 }, { teamId: 'd', wins: 6, losses: 6, ties: 0 },
+    { teamId: 'e', wins: 5, losses: 7, ties: 0 }, { teamId: 'f', wins: 3, losses: 9, ties: 0 },
+  ]
+  const schedule = [
+    { week: 13, homeTeamId: 'a', awayTeamId: 'f' },
+    { week: 13, homeTeamId: 'b', awayTeamId: 'e' },
+    { week: 13, homeTeamId: 'c', awayTeamId: 'd' },
+  ]
+  const issue = buildWeeklyIssue({
+    leagueName: 'Test', season: 2026, week: 12, regularSeasonEndWeek: 13,
+    power: six, records, schedule,
+    rules: { playoffs: { overall: 3 }, relegation: { overall: 1 } },
+    teamName: (id) => `Team ${id}`,
+  })!
+
+  it('says the open races in plain sentences, and only what is certain', () => {
+    const sec = issue.sections.find((s) => s.id === 'what-it-takes')!
+    const all = [sec.headline, ...(sec.rows ?? []).map((r) => r.note)].join(' | ')
+    expect(all).toContain('Team c clinch a playoff spot if they win.')
+    // A loss leaves c and d level on record: points decide, so it is
+    // never offered as a way in.
+    expect(all).not.toMatch(/Team c clinch a playoff spot if Team d/)
+    expect(sec.support).toContain('Team a and Team b are in.')
+    expect(sec.support).toContain('Team f are relegated.')
+  })
+
+  it('marks proven locks on the race', () => {
+    const race = issue.sections.find((s) => s.id === 'playoff-picture')!
+    const sub = (label: string) => race.rows!.find((r) => r.label === label)!.sub
+    expect(sub('Team a')).toBe('Clinched')
+    expect(sub('Team f')).toContain('Relegated')
+    expect(sub('Team e')).toBe('Eliminated')
+  })
+})
