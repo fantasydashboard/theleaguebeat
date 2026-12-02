@@ -3148,6 +3148,21 @@ async function loadIssue() {
       if (superseded()) return
       livePointsData.value = adapted
       livePointsEditorial.value = renderPointsMatchupsPage(adapted)
+      // The masthead waits on this store. The category path below fills
+      // it; the points path never did, so a points league opened from a
+      // link had no masthead at all (it only appeared when an earlier
+      // page had left a week behind, and then it was that page's week).
+      issueStore.setIssue({
+        currentWeek: adapted.currentWeek,
+        currentSeason: adapted.currentSeason,
+        regularSeasonEndWeek: adapted.regularSeasonEndWeek,
+        seasonStage: deriveSeasonStage(adapted.currentWeek, adapted.regularSeasonEndWeek),
+        leagueFoundedSeason: Math.min(
+          adapted.currentSeason,
+          ...(adapted.seasonHistory ?? []).map((h) => h.year).filter((y) => Number.isFinite(y)),
+        ),
+        lastUpdated: new Date(),
+      })
       // Fire and forget: the desk fills in a beat later, and the page
       // never waits on the projections payload.
       void hydrateLiveProjections()
@@ -4638,7 +4653,7 @@ function collectUserIdentity() {
 .issue-wire-row.zone-bye,
 .issue-wire-row.zone-playoff,
 .issue-wire-row.zone-promotion,
-.issue-wire-row.zone-relegation { box-shadow: inset 3px 0 0 var(--zone); padding-left: 12px; }
+.issue-wire-row.zone-relegation { box-shadow: inset 3px 0 0 var(--zone); }
 .issue-wire-row.zone-bye { --zone: oklch(0.82 0.16 85); }
 .issue-wire-row.zone-playoff { --zone: oklch(0.72 0.14 160); }
 .issue-wire-row.zone-promotion { --zone: oklch(0.78 0.14 230); }

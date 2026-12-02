@@ -159,7 +159,9 @@ export async function loadIssue(args: LoadIssueArgs): Promise<Issue | null> {
       const prior = previousPowerRanks(data, args.projectedStrength)
       return prior ? (id: string) => prior.get(id) : undefined
     })(),
-    teamName: args.teamName,
+    // Platforms keep stray spaces in team names ("Black Panther "), which
+    // printed as "Black Panther 's playoff odds".
+    teamName: (id) => args.teamName(id).trim(),
     team: args.team,
     playerImage: args.playerImage,
   })
