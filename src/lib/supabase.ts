@@ -8,6 +8,13 @@
 
 import { createClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/supabase'
+import { ensureStorageHeadroom } from '@/services/cache'
+
+// Before the client exists: Supabase decides once, at creation, whether
+// localStorage is writable. A store left full by our own API cache made
+// that check fail, and the client then ignored the saved session, so a
+// signed-in reader landed signed out. Free room first.
+ensureStorageHeadroom()
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
