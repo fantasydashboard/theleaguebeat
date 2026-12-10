@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeClinch } from '../clinch'
+import { computeClinch, inSlot } from '../clinch'
 
 const rec = (teamId: string, wins: number, losses: number) => ({ teamId, wins, losses, ties: 0 })
 
@@ -53,5 +53,19 @@ describe('computeClinch', () => {
     const long = { ...base, regularSeasonEndWeek: 20,
       schedule: Array.from({ length: 8 }, (_, w) => base.schedule.map((g) => ({ ...g, week: 13 + w }))).flat() }
     expect(computeClinch(long)).toBeNull()
+  })
+})
+
+describe('inSlot', () => {
+  const t = (w: number, l: number, div = '') => ({ w, l, t: 0, div })
+  const table = [t(9, 4), t(8, 5), t(8, 5), t(5, 8)]
+  it('top slot: a tie on record goes the way winsTie says', () => {
+    expect(inSlot(table, 1, { overall: 2 }, false, false, () => true)).toBe(true)
+    expect(inSlot(table, 1, { overall: 2 }, false, false, () => false)).toBe(false)
+  })
+  it('bottom slot: winning the tie keeps you up', () => {
+    const low = [t(9, 4), t(5, 8), t(5, 8)]
+    expect(inSlot(low, 1, { overall: 1 }, true, false, () => true)).toBe(false)
+    expect(inSlot(low, 1, { overall: 1 }, true, false, () => false)).toBe(true)
   })
 })

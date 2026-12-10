@@ -57,13 +57,53 @@ export interface ClinchInput {
  *  too slow for a page, and nothing is reported rather than a guess. */
 const MAX_GAMES = 15
 
-interface Rec { w: number; l: number; t: number }
-const pctOf = (r: Rec) => {
+/** A team's final line, and the division it is ranked in. */
+export interface Standing { w: number; l: number; t: number; div: string }
+const pctOf = (r: Standing) => {
   const g = r.w + r.l + r.t
   return g > 0 ? (r.w + 0.5 * r.t) / g : 0
 }
 /** Same order as compareTeams, minus the points tiebreak: >0 when a ranks above b. */
-const cmp = (a: Rec, b: Rec) => pctOf(a) - pctOf(b) || a.w - b.w
+const cmp = (a: Standing, b: Standing) => pctOf(a) - pctOf(b) || a.w - b.w
+
+/**
+ * Whether team i ends in the slot. For a bottom slot (relegation), "in
+ * the slot" means relegated.
+ *
+ * `winsTie(j)`: i finishes ahead of j when the two are level on record,
+ * which in these leagues means more points. A team's place depends only
+ * on how many teams finish above it (or below, for a bottom slot), so
+ * how the others order among themselves never matters.
+ */
+export function inSlot(
+  table: readonly Standing[],
+  i: number,
+  slot: RuleSlot,
+  fromBottom: boolean,
+  divisional: boolean,
+  winsTie: (j: number) => boolean,
+): boolean {
+  // From the top: the teams that finish above i. From the bottom: the
+  // teams that finish below it.
+  const past = (sameDivisionOnly: boolean) => {
+    let n = 0
+    for (let j = 0; j < table.length; j++) {
+      if (j === i || (sameDivisionOnly && table[j].div !== table[i].div)) continue
+      const c = fromBottom ? cmp(table[i], table[j]) : cmp(table[j], table[i])
+      if (c > 0) n++
+      else if (c === 0 && (fromBottom ? winsTie(j) : !winsTie(j))) n++
+    }
+    return n
+  }
+  let held = false
+  const test = (k: number | undefined, perDivision: boolean) => {
+    if (k && past(perDivision) < k) held = true
+  }
+  if (divisional && slot.perDivision) test(slot.perDivision, true)
+  else if (slot.perDivision && !slot.overall) test(slot.perDivision, false)
+  if (slot.overall) test(slot.overall, false)
+  return held
+}
 
 export function computeClinch(input: ClinchInput): ClinchResult | null {
   const games = input.schedule.filter(
@@ -77,9 +117,9 @@ export function computeClinch(input: ClinchInput): ClinchResult | null {
   const divisional = isDivisional(input.rules, input.teams.map((t) => ({ ...t, wins: 0, losses: 0, ties: 0, pointsFor: 0 })))
   const div = input.teams.map((t) => t.divisionId ?? '')
 
-  const base: Rec[] = ids.map((id) => {
+  const base: Standing[] = ids.map((id, i) => {
     const r = input.records.find((x) => x.teamId === id)
-    return { w: r?.wins ?? 0, l: r?.losses ?? 0, t: r?.ties ?? 0 }
+    return { w: r?.wins ?? 0, l: r?.losses ?? 0, t: r?.ties ?? 0, div: div[i] }
   })
   const gamesLeft = new Map(ids.map((id) => [id, 0]))
   const home = games.map((g) => idx.get(g.homeTeamId) ?? -1)
@@ -101,45 +141,19 @@ export function computeClinch(input: ClinchInput): ClinchResult | null {
    * only on how many teams finish above it (or below, for a bottom
    * slot), so the others' order among themselves never matters.
    */
-  const holds = (recs: Rec[], i: number, slot: RuleSlot, fromBottom: boolean) => {
-    const count = (sameDivisionOnly: boolean) => {
-      let strict = 0
-      let tied = 0
-      for (let j = 0; j < n; j++) {
-        if (j === i || (sameDivisionOnly && div[j] !== div[i])) continue
-        const c = fromBottom ? cmp(recs[i], recs[j]) : cmp(recs[j], recs[i])
-        if (c > 0) strict++
-        else if (c === 0) tied++
-      }
-      return { strict, tied }
-    }
-    let worst = false
-    let best = false
-    const test = (k: number | undefined, perDivision: boolean) => {
-      if (!k) return
-      const { strict, tied } = count(perDivision)
-      // From the top: in when fewer than k are above. From the bottom:
-      // "in" means relegated, so the team's best case is losing NO tie
-      // into the drop, i.e. ties count toward it staying up.
-      if (!fromBottom) {
-        if (strict + tied < k) worst = true
-        if (strict < k) best = true
-      } else {
-        // Relegated in the team's BEST case (wins ties): fewer than k
-        // teams below it even counting ties as below.
-        if (strict + tied < k) best = true
-        // Relegated in its worst case: fewer than k strictly below.
-        if (strict < k) worst = true
-      }
-    }
-    if (divisional && slot.perDivision) test(slot.perDivision, true)
-    else if (slot.perDivision && !slot.overall) test(slot.perDivision, false)
-    if (slot.overall) test(slot.overall, false)
-    // For a top slot: `worst` = holds it even losing ties (guaranteed),
-    // `best` = holds it winning ties (possible). For the drop: `best` =
-    // relegated even winning ties (certain), `worst` = relegated when
-    // losing ties (possible).
-    return { guaranteed: fromBottom ? best : worst, possible: fromBottom ? worst : best }
+  /**
+   * Whether team i holds a slot under worst-case (it loses every tie)
+   * and best-case (it wins every tie) tiebreaks.
+   * For a top slot: guaranteed = held even losing ties, possible = held
+   * winning them. For the drop: guaranteed = relegated even winning
+   * ties, possible = relegated when losing them.
+   */
+  const holds = (recs: Standing[], i: number, slot: RuleSlot, fromBottom: boolean) => {
+    const winning = inSlot(recs, i, slot, fromBottom, divisional, () => true)
+    const losing = inSlot(recs, i, slot, fromBottom, divisional, () => false)
+    return fromBottom
+      ? { guaranteed: winning, possible: losing }
+      : { guaranteed: losing, possible: winning }
   }
 
   const combos = 1 << games.length
@@ -149,7 +163,7 @@ export function computeClinch(input: ClinchInput): ClinchResult | null {
   const sure = goals.map(() => [] as Uint8Array[])
   const maybe = goals.map(() => new Uint8Array(n))
 
-  const recs: Rec[] = base.map((r) => ({ ...r }))
+  const recs: Standing[] = base.map((r) => ({ ...r }))
   for (let mask = 0; mask < combos; mask++) {
     for (let i = 0; i < n; i++) { recs[i].w = base[i].w; recs[i].l = base[i].l; recs[i].t = base[i].t }
     const added = new Uint8Array(n)
