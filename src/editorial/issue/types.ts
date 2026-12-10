@@ -84,6 +84,23 @@ export function formatResultMargin(r: IssueResult): string {
   return `by ${Math.round(margin * 10) / 10}`
 }
 
+/** One piece of a scenario line: plain words around a bold team name. */
+export interface ScenarioPart {
+  before?: string
+  team?: string
+  after?: string
+}
+
+/** "Clinches a playoff spot with: Win, plus any one of these: ..." */
+export interface ScenarioCard {
+  heading: string
+  /** The team's own result, then the other results that finish it off.
+   *  `anyOf: []` means the own result alone does it. */
+  blocks: { own: string; anyOf: ScenarioPart[][] }[]
+  /** Drawn instead of blocks when no short combination exists. */
+  fallback?: string
+}
+
 /** One row of tabular content — a claim per line. */
 export interface IssueRow {
   /** Where the row sits under the league's rules, for a table that
@@ -107,6 +124,9 @@ export interface IssueRow {
    * and the story are not the same thing and must not read as one.
    */
   note?: string
+  /** What it takes, per goal still open. Present mode and the share
+   *  card read `note`; the page draws these. */
+  scenarios?: ScenarioCard[]
   teamId?: string
   logoUrl?: string
   logoColor?: string

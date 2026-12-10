@@ -40,7 +40,8 @@ import {
 } from '../points/leagueRules'
 import { computePlayoffOdds, formatOdds, type OddsResult } from '../points/playoffOdds'
 import { computeClinch, type ClinchResult, type Goal, type Path } from '../points/clinch'
-import type { Issue, IssueCard, IssueRow, IssueSection, IssueResult } from './types'
+import { finalWeekScenarios, type Condition } from '../points/scenarios'
+import type { Issue, IssueCard, IssueRow, IssueSection, IssueResult, ScenarioCard, ScenarioPart } from './types'
 import { orderSections, formatResultScore, formatResultMargin } from './types'
 
 export interface WeeklyIssueTeam {
@@ -70,6 +71,8 @@ export interface WeeklyIssueInput {
   schedule?: readonly { week: number; homeTeamId: string; awayTeamId: string }[]
   /** Every completed regular-season team score. */
   weeklyScores?: readonly { teamId: string; week: number; points: number }[]
+  /** The reader's own team, when known: its card goes first. */
+  viewerTeamId?: string
   /** All-play power, strongest first. */
   power: PointsPowerRow[]
   /** Actual records. */
@@ -849,59 +852,73 @@ const GOAL_VERB: Record<Goal, string> = {
   promotion: 'clinch promotion',
   safety: 'stay up',
 }
-const GOAL_LABEL: Record<Goal, string> = {
-  playoff: 'Playoffs',
-  bye: 'First-round bye',
-  promotion: 'Promotion',
-  safety: 'Staying up',
-}
-
-/** "they win either game and Game of Throws drop one" */
-function describePath(input: WeeklyIssueInput, p: Path, own: number): string {
-  const parts: string[] = []
-  if (p.wins > 0) {
-    parts.push(
-      p.wins === own
-        ? own === 1 ? 'they win' : own === 2 ? 'they win both' : 'they win out'
-        : p.wins === 1
-          ? own === 2 ? 'they win either game' : 'they win once more'
-          : `they win ${p.wins} of ${own}`,
-    )
-  }
-  if (p.other) {
-    const name = input.teamName(p.other.teamId)
-    const losses = p.other.games - p.other.maxWins
-    parts.push(
-      p.other.games === 1
-        ? `${name} lose`
-        : losses === p.other.games
-          ? `${name} lose ${p.other.games === 2 ? 'both' : 'out'}`
-          : losses === 1 ? `${name} drop one` : `${name} drop ${losses}`,
-    )
-  }
-  return parts.join(' and ')
-}
 
 /** "A, B and C" */
 function listNames(names: string[]): string {
   return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
-/**
- * What it takes: the open races, as the sentence a league chat would
- * want. "Chancla Warriors clinch a playoff spot if they win both, or if
- * Game of Throws lose both."
- *
- * Only what can be guaranteed is said; a race that comes down to points
- * gets no sentence rather than a hopeful one. And only races that are
- * actually open by the odds (3% to 97%) are printed, closest first: a
- * team at 99% "clinching if somebody else loses" is not news.
- */
-const MAX_PATHS_PER_LINE = 3
-const MAX_TAKES = 8
-const OPEN_LOW = 0.03
-const OPEN_HIGH = 0.97
+const CARD_HEADING: Record<Goal, string> = {
+  playoff: 'Clinches a playoff spot with',
+  bye: 'Clinches a 1st-round bye with',
+  promotion: 'Clinches promotion with',
+  safety: 'Stays up with',
+}
 
+/** "Win both", "Win either game", "Win 2 of 3": a path's own wins. */
+function ownLabel(wins: number, own: number): string {
+  if (wins === 0) return 'Any result'
+  if (wins === own) return own === 1 ? 'Win' : own === 2 ? 'Win both' : 'Win out'
+  if (wins === 1 && own === 2) return 'Win either game'
+  return `Win ${wins} of ${own}`
+}
+
+/** One condition, as the card draws it. */
+function conditionPart(input: WeeklyIssueInput, c: Condition): ScenarioPart {
+  const team = input.teamName(c.teamId)
+  if (c.kind === 'loses') return { team, after: ' loss' }
+  if (c.lead == null) return { before: 'Stay ahead of ', team, after: ' in total points' }
+  return c.lead >= 0
+    ? { before: 'Stay ahead of ', team, after: ` in total points (lead: ${c.lead.toFixed(2)})` }
+    : { before: 'Pass ', team, after: ` in total points (behind: ${(-c.lead).toFixed(2)})` }
+}
+
+/** The other team's half of a multi-week path: "Game of Throws lose both". */
+function pathPart(input: WeeklyIssueInput, other: NonNullable<Path['other']>): ScenarioPart {
+  const losses = other.games - other.maxWins
+  const after = other.games === 1
+    ? ' loss'
+    : losses === other.games
+      ? other.games === 2 ? ' lose both' : ' lose out'
+      : losses === 1 ? ' drop one' : ` drop ${losses}`
+  return { team: input.teamName(other.teamId), after }
+}
+
+const partText = (p: ScenarioPart) => `${p.before ?? ''}${p.team ?? ''}${p.after ?? ''}`
+
+/** The card as one plain line, for present mode and the share card. */
+function cardText(card: ScenarioCard): string {
+  if (card.fallback) return `${card.heading}: ${card.fallback}`
+  const blocks = card.blocks.map((b) =>
+    b.anyOf.length ? `${b.own}, plus ${b.anyOf.map((c) => c.map(partText).join(' and ')).join(', or ')}` : b.own)
+  return `${card.heading}: ${blocks.join('. Or: ')}.`
+}
+
+/** Past this many games in the final week, the exact search waits too
+ *  long for a page; the paths stand in. */
+const MAX_EXACT_GAMES = 10
+const FALLBACK = 'Still alive, but it takes more than three other results.'
+
+/**
+ * What it takes: one card per team with anything still open. "Clinches
+ * a playoff spot with: Win. Or: Lose, plus stay ahead of Gridiron Man
+ * in total points (lead: 67.30)."
+ *
+ * In the final week every way the games can go is checked, and a tie on
+ * record becomes a points race the reader can watch. Earlier, the
+ * simpler paths from computeClinch stand in. Every line guarantees what
+ * it says; nothing here is a hope.
+ */
 function whatItTakesSection(
   input: WeeklyIssueInput,
   clinch: ClinchResult | null,
@@ -922,28 +939,74 @@ function whatItTakesSection(
           : 1 - o.relegated
   }
 
-  const takes: { teamId: string; goal: Goal; text: string; drama: number }[] = []
-  for (const p of input.power) {
-    for (const goal of ['promotion', 'bye', 'playoff', 'safety'] as Goal[]) {
-      const paths = clinch.paths.get(p.teamId)?.[goal]
-      if (!paths?.length) continue
-      const pr = chance(p.teamId, goal)
-      if (pr != null && (pr < OPEN_LOW || pr > OPEN_HIGH)) continue
-      const own = clinch.gamesLeft.get(p.teamId) ?? 0
-      // Their own path first ("if they win both"), then the help.
-      const ordered = [...paths.filter((x) => !x.other), ...paths.filter((x) => x.other)]
-      const opts = ordered.slice(0, MAX_PATHS_PER_LINE).map((x) => describePath(input, x, own))
-      takes.push({
-        teamId: p.teamId,
-        goal,
-        text: `${input.teamName(p.teamId)} ${GOAL_VERB[goal]} if ${opts.join(', or if ')}.`,
-        drama: pr == null ? 0.5 : Math.abs(pr - 0.5),
-      })
-    }
+  const finalGames = (input.schedule ?? []).filter((g) => g.week === endWeek)
+  const exact = remaining === 1 && finalGames.length > 0 && finalGames.length <= MAX_EXACT_GAMES
+  // Points from the weekly scores only: the power fallback separates
+  // ties the right way round but is not a figure to print as a lead.
+  const pointsFor = input.weeklyScores?.length
+    ? input.weeklyScores.reduce((m, s) => m.set(s.teamId, (m.get(s.teamId) ?? 0) + s.points), new Map<string, number>())
+    : undefined
+  const scenarioInput = {
+    teams: input.power.map((p) => ({ teamId: p.teamId, divisionId: input.teamDivision?.(p.teamId) })),
+    records: input.records ?? [],
+    games: finalGames,
+    rules,
+    pointsFor,
   }
-  if (takes.length === 0) return null
-  takes.sort((a, b) => a.drama - b.drama)
-  const shown = takes.slice(0, MAX_TAKES)
+  const table = new Map(ruleTeams(input).map((t) => [t.teamId, t]))
+
+  const cardFor = (teamId: string, goal: Goal): ScenarioCard => {
+    const heading = CARD_HEADING[goal]
+    if (exact) {
+      const blocks = finalWeekScenarios(scenarioInput, teamId, goal)
+      if (!blocks) return { heading, blocks: [], fallback: FALLBACK }
+      return {
+        heading,
+        blocks: blocks.map((b) => ({
+          own: b.own === 'win' ? 'Win' : 'Lose',
+          anyOf: b.anyOf.map((c) => c.map((x) => conditionPart(input, x))),
+        })),
+      }
+    }
+    const paths = clinch.paths.get(teamId)?.[goal] ?? []
+    if (!paths.length) return { heading, blocks: [], fallback: FALLBACK }
+    const own = clinch.gamesLeft.get(teamId) ?? 0
+    const blocks: ScenarioCard['blocks'] = []
+    for (const p of [...paths].sort((a, b) => b.wins - a.wins)) {
+      const label = ownLabel(p.wins, own)
+      let block = blocks.find((b) => b.own === label)
+      if (!block) { block = { own: label, anyOf: [] }; blocks.push(block) }
+      if (p.other) block.anyOf.push([pathPart(input, p.other)])
+    }
+    // An own result that does it alone needs no list under it.
+    for (const b of blocks) if (paths.some((p) => !p.other && ownLabel(p.wins, own) === b.own)) b.anyOf = []
+    return { heading, blocks }
+  }
+
+  const rows: (IssueRow & { drama: number; firstGoal: Goal })[] = []
+  for (const p of input.power) {
+    const lock = clinch.locks.get(p.teamId)
+    if (!lock) continue
+    const open = (['promotion', 'bye', 'playoff', 'safety'] as Goal[])
+      .filter((g) => lock[g] && !lock[g]!.clinched && !lock[g]!.eliminated)
+    if (!open.length) continue
+    const cards = open.map((g) => cardFor(p.teamId, g))
+    const t = table.get(p.teamId)
+    const name = input.teamName(p.teamId)
+    const prs = open.map((g) => chance(p.teamId, g)).filter((x): x is number => x != null)
+    rows.push({
+      label: p.teamId === input.viewerTeamId ? `${name} (You)` : name,
+      sub: t ? recordText(t) : undefined,
+      note: cards.map(cardText).join(' '),
+      scenarios: cards,
+      ...visual(input, p.teamId),
+      drama: prs.length ? Math.min(...prs.map((x) => Math.abs(x - 0.5))) : 0.5,
+      firstGoal: open[0],
+    })
+  }
+  if (rows.length === 0) return null
+  rows.sort((a, b) =>
+    Number(b.teamId === input.viewerTeamId) - Number(a.teamId === input.viewerTeamId) || a.drama - b.drama)
 
   // Already settled, grouped: "A and B are in. C is relegated."
   const group = (pred: (l: NonNullable<ReturnType<ClinchResult['locks']['get']>>) => boolean) =>
@@ -962,23 +1025,23 @@ function whatItTakesSection(
     relegated.length ? `${listNames(relegated)} are relegated.` : '',
   ].filter(Boolean)
 
-  const lead = shown[0]
+  const lead = rows[0]
+  const leadName = input.teamName(lead.teamId!)
+  const first = lead.scenarios![0].blocks[0]
+  const headline = first && first.anyOf.length === 0 && first.own !== 'Any result'
+    ? `${leadName} ${GOAL_VERB[lead.firstGoal]} if they ${first.own.toLowerCase()}.`
+    : `${leadName} can still ${GOAL_VERB[lead.firstGoal]}.`
+
   return {
     id: 'what-it-takes',
     eyebrow: 'What it takes',
-    visual: artFor(input, [lead.teamId]),
-    headline: lead.text,
+    visual: artFor(input, [lead.teamId!]),
+    headline,
     support: [
       settled.length ? `Already settled: ${settled.join(' ')}` : '',
-      `Every way the last ${remaining === 1 ? 'week' : `${remaining} weeks`} can go, checked. ` +
-        'A tie on record counts against the team, so nothing here waits on points.',
+      `Every way the last ${remaining === 1 ? 'week' : `${remaining} weeks`} can go, checked.`,
     ].filter(Boolean).join(' '),
-    rows: shown.slice(1).map((t) => ({
-      label: input.teamName(t.teamId),
-      sub: GOAL_LABEL[t.goal],
-      note: t.text,
-      ...visual(input, t.teamId),
-    })),
+    rows: rows.map(({ drama: _d, firstGoal: _g, ...r }) => r),
     priority: 26,
   }
 }

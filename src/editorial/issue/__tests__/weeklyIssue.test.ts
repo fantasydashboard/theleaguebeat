@@ -383,13 +383,73 @@ describe('what it takes', () => {
     teamName: (id) => `Team ${id}`,
   })!
 
-  it('says the open races in plain sentences, and only what is certain', () => {
-    const sec = issue.sections.find((s) => s.id === 'what-it-takes')!
-    const all = [sec.headline, ...(sec.rows ?? []).map((r) => r.note)].join(' | ')
-    expect(all).toContain('Team c clinch a playoff spot if they win.')
-    // A loss leaves c and d level on record: points decide, so it is
-    // never offered as a way in.
-    expect(all).not.toMatch(/Team c clinch a playoff spot if Team d/)
+  const weeklyScores = [['a', 1500], ['b', 1450], ['c', 1400], ['d', 1380], ['e', 1300], ['f', 1200]]
+    .map(([teamId, points]) => ({ teamId: teamId as string, week: 1, points: points as number }))
+  const withScores = buildWeeklyIssue({
+    leagueName: 'Test', season: 2026, week: 12, regularSeasonEndWeek: 13,
+    power: six, records, schedule, weeklyScores,
+    rules: { playoffs: { overall: 3 }, relegation: { overall: 1 } },
+    teamName: (id) => `Team ${id}`,
+  })!
+  const takes = (i: typeof issue) => i.sections.find((s) => s.id === 'what-it-takes')!
+  const row = (i: typeof issue, label: string) => takes(i).rows!.find((r) => r.label === label)!
+
+  it('one row per open team, each with cards', () => {
+    expect(takes(withScores).rows!.map((r) => r.label).sort()).toEqual(['Team c', 'Team d'])
+    const card = row(withScores, 'Team c').scenarios![0]
+    expect(card.heading).toBe('Clinches a playoff spot with')
+    expect(card.blocks).toContainEqual({ own: 'Win', anyOf: [] })
+    expect(card.blocks).toContainEqual({
+      own: 'Lose',
+      anyOf: [[{ before: 'Stay ahead of ', team: 'Team d', after: ' in total points (lead: 20.00)' }]],
+    })
+  })
+
+  it('viewer first', () => {
+    const mine = buildWeeklyIssue({
+      leagueName: 'Test', season: 2026, week: 12, regularSeasonEndWeek: 13,
+      power: six, records, schedule, weeklyScores, viewerTeamId: 'd',
+      rules: { playoffs: { overall: 3 }, relegation: { overall: 1 } },
+      teamName: (id) => `Team ${id}`,
+    })!
+    expect(takes(mine).rows![0].label).toBe('Team d (You)')
+  })
+
+  it('no lead without scores', () => {
+    const lose = row(issue, 'Team c').scenarios![0].blocks.find((b) => b.own === 'Lose')!
+    expect(lose.anyOf[0][0].after).toBe(' in total points')
+  })
+
+  it('relegation heading', () => {
+    const low = buildWeeklyIssue({
+      leagueName: 'Test', season: 2026, week: 12, regularSeasonEndWeek: 13,
+      power: six, weeklyScores,
+      records: records.map((r) => (r.teamId === 'e' || r.teamId === 'f' ? { ...r, wins: 4, losses: 8 } : r)),
+      schedule: [
+        { week: 13, homeTeamId: 'e', awayTeamId: 'a' },
+        { week: 13, homeTeamId: 'f', awayTeamId: 'b' },
+        { week: 13, homeTeamId: 'c', awayTeamId: 'd' },
+      ],
+      rules: { playoffs: { overall: 3 }, relegation: { overall: 1 } },
+      teamName: (id) => `Team ${id}`,
+    })!
+    expect(row(low, 'Team e').scenarios!.map((c) => c.heading)).toContain('Stays up with')
+  })
+
+  it('earlier weeks use paths', () => {
+    const early = buildWeeklyIssue({
+      leagueName: 'Test', season: 2026, week: 12, regularSeasonEndWeek: 14,
+      power: six, records, weeklyScores,
+      schedule: [13, 14].flatMap((week) => schedule.map((g) => ({ ...g, week }))),
+      rules: { playoffs: { overall: 3 }, relegation: { overall: 1 } },
+      teamName: (id) => `Team ${id}`,
+    })!
+    const card = row(early, 'Team c').scenarios!.find((c) => c.heading === 'Clinches a playoff spot with')!
+    expect(card.blocks[0]).toEqual({ own: 'Win either game', anyOf: [] })
+  })
+
+  it('settled line kept', () => {
+    const sec = takes(issue)
     expect(sec.support).toContain('Team a and Team b are in.')
     expect(sec.support).toContain('Team f are relegated.')
   })

@@ -126,6 +126,7 @@ export async function loadIssue(args: LoadIssueArgs): Promise<Issue | null> {
     teamDivision: (teamId) => data.teams.find((t) => t.id === teamId)?.divisionId,
     schedule: data.schedule,
     weeklyScores: data.weeklyScores,
+    viewerTeamId: data.teams.find((t) => t.isMyTeam)?.id,
     power,
     records: (data.standings ?? []).map((s) => ({
       teamId: s.teamId,
