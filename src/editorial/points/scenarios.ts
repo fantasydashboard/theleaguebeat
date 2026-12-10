@@ -94,19 +94,31 @@ export function finalWeekScenarios(input: ScenarioInput, teamId: string, goal: G
     return mine == null || theirs == null ? undefined : Math.round((mine - theirs) * 100) / 100
   }
 
-  /** The table after this week, with the own result and `outcome`
-   *  bits for the other games (bit set: home wins). */
-  const tableAfter = (ownWin: boolean, decided: Map<number, boolean>, freeBits: number, free: number[]) => {
+  /** The table after this week: the own result, the decided games, and
+   *  one outcome per free game (0: away wins, 1: home wins, 2: a tie). */
+  const tableAfter = (ownWin: boolean, decided: Map<number, boolean>, outcomes: number[], free: number[]) => {
     const t = base.map((r) => ({ ...r }))
-    const play = (g: number, homeWins: boolean) => {
+    const play = (g: number, o: number) => {
       const { h, a } = games[g]
-      if (homeWins) { t[h].w++; t[a].l++ } else { t[a].w++; t[h].l++ }
+      if (o === 2) { t[h].t++; t[a].t++ } else if (o === 1) { t[h].w++; t[a].l++ } else { t[a].w++; t[h].l++ }
     }
     const og = games[ownGame]
-    play(ownGame, og.h === i ? ownWin : !ownWin)
-    for (const [g, homeWins] of decided) play(g, homeWins)
-    free.forEach((g, b) => play(g, !!(freeBits & (1 << b))))
+    play(ownGame, (og.h === i ? ownWin : !ownWin) ? 1 : 0)
+    for (const [g, homeWins] of decided) play(g, homeWins ? 1 : 0)
+    free.forEach((g, k) => play(g, outcomes[k]))
     return t
+  }
+
+  /** Every outcome of the free games: `sides[k]` is 2 (win or loss) or
+   *  3 (a tie too). */
+  const eachOutcome = function* (sides: number[]): Generator<number[]> {
+    const o = sides.map(() => 0)
+    for (;;) {
+      yield o
+      let k = 0
+      while (k < o.length && ++o[k] === sides[k]) { o[k] = 0; k++ }
+      if (k === o.length) return
+    }
   }
 
   /** Does every outcome the combination covers give the team the goal? */
@@ -118,8 +130,13 @@ export function finalWeekScenarios(input: ScenarioInput, teamId: string, goal: G
       else decided.set(l.game, l.homeWins)
     }
     const free = others.filter((g) => !decided.has(g))
-    for (let bits = 0; bits < 1 << free.length; bits++) {
-      const t = tableAfter(ownWin, decided, bits, free)
+    // A tied game can lift a team the card counts on passing from level
+    // on record to above it, so games with those teams in them are also
+    // played out as ties. Anyone else's tie lands between their win and
+    // their loss, both already covered.
+    const sides = free.map((g) => (ahead.has(games[g].h) || ahead.has(games[g].a) ? 3 : 2))
+    for (const outcome of eachOutcome(sides)) {
+      const t = tableAfter(ownWin, decided, outcome, free)
       const held = inSlot(t, i, slot, fromBottom, divisional, (j) => ahead.has(j))
       if (fromBottom ? held : !held) return false
     }
@@ -129,9 +146,8 @@ export function finalWeekScenarios(input: ScenarioInput, teamId: string, goal: G
   /** Teams the card team can finish level with on record. */
   const canTie = (ownWin: boolean): number[] => {
     const out = new Set<number>()
-    const free = others
-    for (let bits = 0; bits < 1 << free.length; bits++) {
-      const t = tableAfter(ownWin, new Map(), bits, free)
+    for (const outcome of eachOutcome(others.map(() => 2))) {
+      const t = tableAfter(ownWin, new Map(), outcome, others)
       const pct = (r: Standing) => { const g = r.w + r.l + r.t; return g ? (r.w + 0.5 * r.t) / g : 0 }
       for (let j = 0; j < t.length; j++) {
         if (j === i || (sameDivisionOnly && t[j].div !== t[i].div)) continue

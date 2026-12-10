@@ -904,10 +904,10 @@ function cardText(card: ScenarioCard): string {
   return `${card.heading}: ${blocks.join('. Or: ')}.`
 }
 
-/** Past this many games in the final week, the exact search waits too
- *  long for a page; the paths stand in. */
-const MAX_EXACT_GAMES = 10
-const FALLBACK = 'Still alive, but it takes more than three other results.'
+/** Past this many games in the final week (16 teams), the exact search
+ *  can take seconds on a phone; the paths stand in. */
+const MAX_EXACT_GAMES = 8
+const FALLBACK = 'Still alive, but needs help from other results.'
 
 /**
  * What it takes: one card per team with anything still open. "Clinches

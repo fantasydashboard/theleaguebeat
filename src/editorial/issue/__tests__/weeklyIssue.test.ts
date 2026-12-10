@@ -448,6 +448,42 @@ describe('what it takes', () => {
     expect(card.blocks[0]).toEqual({ own: 'Win either game', anyOf: [] })
   })
 
+  it('fallback never claims a count it did not check', () => {
+    // Two weeks left, one spot, three teams at 10-2. a needs BOTH b and
+    // c to drop a game: no path of own wins plus one other team.
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+    const crowd = buildWeeklyIssue({
+      leagueName: 'Test', season: 2026, week: 12, regularSeasonEndWeek: 14,
+      power: six,
+      records: ids.map((teamId) => ({ teamId, wins: 'abc'.includes(teamId) ? 10 : 2, losses: 'abc'.includes(teamId) ? 2 : 10, ties: 0 })),
+      schedule: [13, 14].flatMap((week) => [
+        { week, homeTeamId: 'a', awayTeamId: 'd' },
+        { week, homeTeamId: 'b', awayTeamId: 'e' },
+        { week, homeTeamId: 'c', awayTeamId: 'f' },
+      ]),
+      rules: { playoffs: { overall: 1 } },
+      teamName: (id) => `Team ${id}`,
+    })!
+    const card = row(crowd, 'Team a').scenarios![0]
+    expect(card.fallback).toBe('Still alive, but needs help from other results.')
+  })
+
+  it('a big final week uses the quick paths', () => {
+    // Eighteen teams, nine games: past the exact search's page budget.
+    const ids = Array.from({ length: 18 }, (_, k) => `t${k}`)
+    const power = ids.map((teamId, i) => ({ teamId, score: 90 - i, weeksPlayed: 12 })) as unknown as typeof six
+    const big = buildWeeklyIssue({
+      leagueName: 'Test', season: 2026, week: 12, regularSeasonEndWeek: 13,
+      power,
+      records: ids.map((teamId, k) => ({ teamId, wins: k === 0 ? 9 : k === 1 ? 8 : 2, losses: k === 0 ? 3 : k === 1 ? 4 : 10, ties: 0 })),
+      schedule: Array.from({ length: 9 }, (_, g) => ({ week: 13, homeTeamId: ids[g], awayTeamId: ids[17 - g] })),
+      rules: { playoffs: { overall: 1 } },
+      teamName: (id) => `Team ${id}`,
+    })!
+    const blocks = row(big, 'Team t0').scenarios![0].blocks
+    expect(blocks.some((b) => b.own === 'Lose')).toBe(false)
+  })
+
   it('settled line kept', () => {
     const sec = takes(issue)
     expect(sec.support).toContain('Team a and Team b are in.')

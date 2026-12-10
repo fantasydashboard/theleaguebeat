@@ -111,6 +111,21 @@ describe('finalWeekScenarios', () => {
     }
   })
 
+  it('a tied game never breaks a listed combo', () => {
+    // j and k play each other. A tie puts both at 7-5-1, above i at
+    // 7-6, so "stay ahead of j and k on points" is no guarantee.
+    const x: ScenarioInput = {
+      teams: ['i', 'x', 'j', 'k'].map((teamId) => ({ teamId })),
+      records: [rec('i', 7, 5), rec('x', 2, 10), rec('j', 7, 5), rec('k', 7, 5)],
+      games: [{ homeTeamId: 'i', awayTeamId: 'x' }, { homeTeamId: 'j', awayTeamId: 'k' }],
+      rules: { playoffs: { overall: 2 } },
+      pointsFor: new Map([['i', 1500], ['x', 1000], ['j', 1400], ['k', 1300]]),
+    }
+    const lose = block(finalWeekScenarios(x, 'i', 'playoff'), 'loss')
+    const combos = (lose?.anyOf ?? []).map((c) => c.map((l) => `${l.kind}:${l.teamId}`).sort().join(','))
+    expect(combos).not.toContain('ahead:j,ahead:k')
+  })
+
   it('decided', () => {
     expect(finalWeekScenarios(base, 'a', 'playoff')).toBeNull()
   })
