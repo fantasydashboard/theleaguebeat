@@ -400,7 +400,8 @@
                       :style="{ width: `${Math.min(100, (row.progress.value / row.progress.target) * 100)}%` }"
                     ></span>
                   </span>
-                  <span v-if="row.note" class="issue-wire-note">{{ row.note }}</span>
+                  <span v-if="row.note && !row.scenarios?.length" class="issue-wire-note">{{ row.note }}</span>
+                  <ScenarioCards v-if="row.scenarios?.length" :cards="row.scenarios" />
                 </span>
                 <span v-if="row.value" class="issue-wire-value">{{ row.value }}</span>
                 <!-- The team one rung up, AFTER the target — a separate
@@ -1102,6 +1103,7 @@ import { fetchLeagueRules } from '@/services/leagueRules'
 import { buildLiveDeck } from '@/editorial/issue/buildLiveDeck'
 import { presentEnabled } from '@/composables/usePresentMode'
 import UfdHandoff from '@/components/issue/UfdHandoff.vue'
+import ScenarioCards from '@/components/issue/ScenarioCards.vue'
 import ShareCard from '@/components/issue/ShareCard.vue'
 import MondayDesk from '@/components/issue/MondayDesk.vue'
 import { buildMondayDesk } from '@/editorial/issue/buildMondayDesk'
@@ -4591,6 +4593,7 @@ function collectUserIdentity() {
    past — it used to sit at 12.5px in the same grey as the position. */
 .issue-wire-note { font-size: 0.95rem; color: oklch(0.78 0.01 90); }
 .issue-wire-sub { font-size: 0.95rem; color: oklch(0.78 0.01 90); }
+
 
 /* The chase bar. Deliberately thin: it is a feeling about how close
    somebody is, not a chart to read values off. Gold while chasing,

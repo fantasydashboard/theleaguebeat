@@ -53,7 +53,7 @@
     </ol>
 
     <ol v-else-if="sec.rows?.length" class="pub-rows" role="list">
-      <li v-for="(row, i) in sec.rows" :key="`${row.label}-${i}`">
+      <li v-for="(row, i) in sec.rows" :key="`${row.label}-${i}`" :class="{ 'has-scn': !!row.scenarios?.length }">
         <span v-if="row.lead" class="pub-lead">{{ row.lead }}</span>
         <span
           v-if="row.logoUrl || row.logoColor"
@@ -66,6 +66,7 @@
         <span class="pub-name">
           {{ row.label }}
           <small v-if="row.sub">{{ row.sub }}</small>
+          <ScenarioCards v-if="row.scenarios?.length" :cards="row.scenarios" />
         </span>
         <span v-if="row.value" class="pub-stat">{{ row.value }}</span>
       </li>
@@ -88,6 +89,7 @@
  * rather than a flag somebody has to remember to set.
  */
 import type { IssueSection } from '@/editorial/issue/types'
+import ScenarioCards from './ScenarioCards.vue'
 
 defineProps<{ sections: IssueSection[] }>()
 </script>
@@ -140,6 +142,8 @@ defineProps<{ sections: IssueSection[] }>()
   padding: 11px 15px; border-radius: 12px;
   background: oklch(0.09 0.012 90); border: 1px solid oklch(0.18 0.015 90);
 }
+/* A row with scenario cards is tall: the crest belongs by the name. */
+.pub-rows li.has-scn { align-items: flex-start; }
 .pub-rank, .pub-lead {
   flex: none; min-width: 22px; font-variant-numeric: tabular-nums;
   font-weight: 800; color: oklch(0.62 0.01 90);
